@@ -249,7 +249,7 @@ class Engine:
         tf_s = TIMEFRAME_SECONDS[tf]
         key = (sym, tf)
         if self._due(key, min(tf_s, 300)) or key not in self.candles:
-            rows = await self.market.ohlcv(sym, tf, 500)
+            rows = await self.market.ohlcv(sym, tf, 1000)  # több múlt = stabilabb előrejelző (Binance max. 1000)
             self._fetched_at[key] = time.time()
             if len(rows) < 60:
                 self.store.event("warn", "market", f"{sym}: kevés gyertya ({len(rows)})", sym)
