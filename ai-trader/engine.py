@@ -447,6 +447,11 @@ class Engine:
         await self._manage_positions()
         for sym in self.symbols:
             price = self.price(sym)
+            tick_ts = (self.prices.get(sym) or {}).get("ts") or 0
+            if time.time() - tick_ts > 600:
+                # zárt (vagy késő) piac: az utolsó kereskedés óta nincs új adat, a "zuhanás" csak adatműtermék lenne
+                self.sentinel_state[sym] = {"ready": False, "closed": True, "alert": None, "ts": time.time()}
+                continue
             alert, stats = assess(self.candles.get((sym, "1m"), []), price or 0.0,
                                   self.s.crash_z, self.s.crash_drop_pct, self.s.pump_z)
             self.sentinel_state[sym] = {**stats, "alert": alert.__dict__ if alert else None, "ts": time.time()}

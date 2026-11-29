@@ -251,3 +251,28 @@ def test_news_triage_ai_ignores_unknown_ids(settings):
         assert d and d[0]["impact"] == 0.9
         await eng.stop()
     run(go())
+
+
+def test_sentinel_ignores_closed_market(settings):
+    async def go():
+        eng, _, market = await make(settings, None)
+        rows = synth_candles(150, 60, market.base["BTC/USDT"], drift=0, vol=0.0005, seed=11)
+        market.one_minute["BTC/USDT"] = rows
+        eng._fetched_at.pop(("BTC/USDT", "1m"), None)
+        market.override_price["BTC/USDT"] = rows[-1][4] * 0.94
+        await eng._sentinel_step()
+        assert eng.sentinel_state["BTC/USDT"]["alert"] is not None  # nyitott piacon riaszt
+        eng._last_alert.clear()
+        eng.prices["BTC/USDT"]["ts"] = time.time() - 3600
+        orig = market.tickers
+
+        async def stale(symbols):  # a zárt piac árfolyamának időbélyege régi marad
+            out = await orig(symbols)
+            for v in out.values():
+                v["ts"] = time.time() - 3600
+            return out
+        market.tickers = stale
+        await eng._sentinel_step()
+        assert eng.sentinel_state["BTC/USDT"].get("closed") is True and eng.sentinel_state["BTC/USDT"]["alert"] is None
+        await eng.stop()
+    run(go())
