@@ -110,6 +110,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("LOOPS", "off")
     monkeypatch.setenv("SYMBOLS", "BTC/USDT,ETH/USDT")
     monkeypatch.setenv("APP_PASSWORD", "titok-123")
+    monkeypatch.setenv("APP_AUTH", "on")
     return monkeypatch
 
 

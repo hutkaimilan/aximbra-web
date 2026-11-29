@@ -1,7 +1,7 @@
 """AI Trader — webes alkalmazás (FastAPI) és a 0–24 órás motor indítása.
 
 Indítás: uvicorn app:app --host 0.0.0.0 --port 8080
-Belépés: APP_PASSWORD, vagy ha nincs beállítva, az első induláskor generált jelszó (a naplóban).
+Belépés: alapból nincs jelszó. APP_AUTH=on esetén APP_PASSWORD (vagy a naplóba írt generált jelszó) kell.
 """
 from __future__ import annotations
 
@@ -156,7 +156,7 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
         store, llm, market, broker, engine, chat = components or build(s)
         auth = Auth(store, s.app_password)
         state.update(s=s, store=store, llm=llm, market=market, broker=broker, engine=engine, chat=chat, auth=auth)
-        if auth.generated:
+        if s.app_auth and auth.generated:
             log.warning("Belépési jelszó (APP_PASSWORD nincs beállítva): %s", auth.password)
         try:
             await engine.start()
@@ -177,7 +177,7 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
     def need(req: Request, mutating: bool = False):
         if "config_error" in state:
             raise HTTPException(503, f"hibás beállítás: {state['config_error']}")
-        if not state["auth"].valid(req.cookies.get(COOKIE)):
+        if state["s"].app_auth and not state["auth"].valid(req.cookies.get(COOKIE)):
             raise HTTPException(401, "belépés szükséges")
         if mutating and req.headers.get("x-requested-with") != "axt":
             raise HTTPException(403, "hiányzó kérésfejléc")  # CSRF elleni védelem

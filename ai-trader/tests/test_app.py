@@ -58,3 +58,13 @@ def test_config_error_page(env):
     with TestClient(create_app()) as c:
         assert c.get("/health").status_code == 500
         assert "hibás beállítás" in c.get("/").text
+
+
+def test_no_password_by_default(env):
+    env.delenv("APP_AUTH")
+    from config import load_settings
+    s = load_settings()
+    with client_for(s) as c:
+        assert c.get("/api/state").status_code == 200
+        assert c.post("/api/pause").status_code == 403  # a CSRF-védelem marad
+        assert c.post("/api/pause", headers=H).status_code == 200

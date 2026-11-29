@@ -50,7 +50,7 @@ meggyőződés, veszteség után 2 gyertya szünet az adott piacon. Élesben meg
    **Európai régió** (a Binance amerikai IP-ről nem érhető el). **Csak 1 példány fusson.**
 2. Változók:
    - `ANTHROPIC_API_KEY`: ettől AI-alapú a bot. Nélküle a szabályalapú stratégia dolgozik.
-   - `APP_PASSWORD`: a felület jelszava. Ha nincs megadva, a bot generál egyet, és kiírja a naplóba.
+   - A felület alapból jelszó nélkül nyílik. Védelemhez: `APP_AUTH=on` és `APP_PASSWORD` (ajánlott éles pénz előtt).
    - opcionális: `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` és/vagy `NTFY_TOPIC` (értesítések).
 3. Nyisd meg a szolgáltatás domainjét, és lépj be.
 

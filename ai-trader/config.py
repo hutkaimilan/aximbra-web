@@ -186,6 +186,7 @@ class Settings:
     tz: str = "Europe/Budapest"
     loops: bool = True
     app_password: str = ""
+    app_auth: bool = False
     telegram_token: str = ""
     telegram_chat_id: str = ""
     ntfy_topic: str = ""
@@ -303,6 +304,7 @@ def load_settings() -> Settings:
         tz=_str("TZ_NAME", "Europe/Budapest"),
         loops=_bool("LOOPS", True),
         app_password=_str("APP_PASSWORD"),
+        app_auth=_bool("APP_AUTH", False),
         telegram_token=_str("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_str("TELEGRAM_CHAT_ID"),
         ntfy_topic=_str("NTFY_TOPIC"),
