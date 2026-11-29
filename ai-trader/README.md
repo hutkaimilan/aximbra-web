@@ -1,6 +1,7 @@
-# AI Trader — Claude-vezérelt, 0–24 órás kereskedőbot
+# AI Trader — Claude-vezérelt, 0–24 órás kereskedőbot minden piacra
 
-Önállóan dönt, de kézzel is irányítható. Figyeli a világ legnagyobb hírportáljait, folyamatosan keres
+Részvények (bármely tőzsdei cég: Tesla, Apple, Nvidia, Siemens, …), ETF-ek, határidős áruk (arany, ezüst, olaj,
+földgáz, gabona, kávé, …), devizák, indexek (háttérként) és kripto. Önállóan dönt, de kézzel is irányítható. Figyeli a világ legnagyobb hírportáljait, folyamatosan keres
 a weben, a gyertyákból és egy walk-forward előrejelzőből előre gondolkodik (bika / alap / medve
 forgatókönyvek), és percre bontva figyeli a hirtelen zuhanást és kilövést. Webes alkalmazás (PWA,
 telefonra telepíthető) vezérlőpulttal, grafikonnal, döntésnaplóval és chattel.
@@ -14,6 +15,9 @@ telefonra telepíthető) vezérlőpulttal, grafikonnal, döntésnaplóval és ch
 
 | Modul | Feladat |
 |---|---|
+| `universe.py` | ~450 instrumentum (S&P 100, Nasdaq-100 és más nagy amerikai cégek, nagy külföldi cégek, ETF-ek, határidősök, devizák, indexek, kripto); futás közben bővül |
+| `scanner.py` | Óránként rangsorolja a teljes univerzumot (lendület, trend, kitörés, szokatlan mozgás, hírek), és kiválasztja a fókuszlistát, amiről Claude dönt |
+| `market.py` | Kripto: ccxt (Binance, Kraken, …). Minden más: Yahoo Finance (kulcs nélkül), USD-re váltva |
 | `engine.py` | 0–24 órás ciklusok, döntés → kockázati kapu → végrehajtás, pozíciókezelés, vészfék |
 | `brain.py` | Claude-döntés strukturált JSON-ban: akció, meggyőződés, stop, cél, 3 forgatókönyv, cáfoló feltétel, tanulságok. AI nélkül szabályalapú tartalék |
 | `forecast.py` | Walk-forward logisztikus modell: emelkedés / zuhanás / kilövés valószínűsége, korábban nem látott adaton mért AUC-vel. Bővíthető (`FORECASTERS`) |
@@ -21,11 +25,23 @@ telefonra telepíthető) vezérlőpulttal, grafikonnal, döntésnaplóval és ch
 | `news.py` | 19 nagy hírforrás RSS-e (Bloomberg, FT, WSJ, CNBC, NYT, BBC, Reuters, AP, Fed, CoinDesk, …), előszűrés, Claude-értékelés |
 | `search.py` | Folyamatos webes keresés a Claude szerveroldali `web_search` eszközével |
 | `risk.py` | Kódban rögzített kockázati szabályok; a modell nem írhatja felül |
-| `broker.py` | Papír bróker és éles ccxt-bróker (Binance, Kraken és 100+ tőzsde), idempotens megbízásokkal |
+| `broker.py` | Papír bróker; élesben ccxt (kripto: Binance, Kraken, …) és Alpaca (amerikai részvények, ETF-ek), idempotens megbízásokkal |
 | `chat.py` | Chat a bottal, eszközökkel (portfólió, piac, hírek, elemzés, javaslat, zárás, webes keresés) |
 | `llm.py` | Minden Claude-hívás: költségmérés, napi keret, hibaosztályozás, szerveroldali tartalékmodell |
 | `app.py`, `static/` | Webes felület és API |
 | `backtest.py` | A tartalékstratégia visszatesztje múltbeli adatokon |
+
+## Hogyan lát mindent?
+
+1. **Szkenner** (óránként, `SCAN_MINUTES`): a teljes univerzum napi adatai 20-as kötegekben (~2 mp), plusz a Yahoo napi
+   mozgói (legaktívabb, legnagyobb emelkedő és eső nagy cégek), plusz a hírekben szereplő cégek. Rangsor és makrokép.
+2. **Fókusz** (`FOCUS_SIZE`, alap 16): a kitűzött (`SYMBOLS`, `WATCHLIST`), a kézzel felvett, a nyitott pozíciós és a
+   szkenner legjobbjai. Ezek kapnak órás gyertyát (2 év múlt), előrejelzőt, villámriasztót, és ezekről dönt Claude.
+   Claude maga is kérhet új instrumentumot a fókuszba (`focus_requests`).
+3. **Bármi felvehető**: a felület Szkenner fülén vagy a chatben név alapján (pl. „siemens”, „arany”, „toyota”).
+
+A nem dolláros instrumentumokat (pl. SAP.DE euróban) a friss árfolyammal USD-re váltja. Zárt piacon nem nyit; a
+részvények éjszakai/hétvégi árrését (gap) a stop a nyitáskor kezeli.
 
 ## Vezérlési módok
 
@@ -63,7 +79,10 @@ Helyben: `pip install -r requirements-dev.txt && pytest -q && uvicorn app:app --
 |---|---|---|
 | `TRADING_MODE` | `paper` | `paper` vagy `live` |
 | `CONTROL_MODE` | `auto` | indulási vezérlési mód (a felületen váltható) |
-| `SYMBOLS` | `BTC/USDT,ETH/USDT,SOL/USDT,BNB/USDT,XRP/USDT` | figyelt piacok (azonos kvóta) |
+| `SYMBOLS` | `BTC/USDT,ETH/USDT` | kitűzött kriptopárok (ccxt) |
+| `WATCHLIST` | `TSLA,AAPL,NVDA,SPY,GC=F` | kitűzött egyéb instrumentumok (Yahoo-ticker); `none` = nincs |
+| `ASSET_CLASSES` | `stock,etf,future,forex,crypto` | engedélyezett eszközosztályok |
+| `FOCUS_SIZE` / `SCAN_MINUTES` | `16` / `60` | a mélyen elemzett instrumentumok száma, a szkenner gyakorisága |
 | `EXCHANGE` / `DATA_EXCHANGE` | `binance` | ccxt-azonosító (pl. `kraken`) |
 | `DECISION_TIMEFRAME` / `CONTEXT_TIMEFRAMES` | `1h` / `15m,4h,1d` | döntési és kiegészítő idősíkok |
 | `CLAUDE_MODEL` | `claude-opus-5-5` | döntés; `CLAUDE_TRIAGE_MODEL`, `CLAUDE_CHAT_MODEL` külön is állítható |
@@ -79,9 +98,16 @@ nagy része), `SEARCH_MINUTES=180`, vagy kisebb `AI_DAILY_BUDGET_USD`. A felüle
 költés és célonkénti bontása. Refusal esetén a szerveroldali tartalékmodell (`fallbacks: "default"`)
 fut le; kikapcsolás: `CLAUDE_FALLBACKS=off`.
 
-## Éles kereskedés (Binance, Kraken, …)
+## Éles kereskedés
 
-1. Előbb a tőzsde teszthálózatán: `TRADING_MODE=live`, `EXCHANGE_SANDBOX=on`,
+- **Amerikai részvények és ETF-ek (Tesla, Apple, SPY, …):** Alpaca. `ALPACA_API_KEY`, `ALPACA_API_SECRET`; az
+  `ALPACA_PAPER=on` (alap) az Alpaca ingyenes papírszámlájára küld: valódi bróker, valódi teljesülés, kockázat nélkül.
+  Töredékrészvény is megy. Élesre: `ALPACA_PAPER=off`.
+- **Kripto:** ccxt (Binance, Kraken, …), lásd lent.
+- Határidős áruk, devizák és nem amerikai részvények élesben még nincsenek bekötve (bróker kell hozzájuk, pl.
+  Interactive Brokers); papíron mind kereskedhető. Élesben a bot ezekre nem nyit, és megmondja, miért.
+
+1. Kriptónál előbb a tőzsde teszthálózatán: `TRADING_MODE=live`, `EXCHANGE_SANDBOX=on`,
    `EXCHANGE_API_KEY`, `EXCHANGE_API_SECRET`, `LIVE_TRADING_CONFIRM=I_UNDERSTAND_REAL_MONEY`.
 2. Az API-kulcsnak **ne legyen kifizetési (withdraw) joga**, és ha a tőzsde engedi, IP-hez legyen kötve.
 3. Csak spot long. A stop-loss a tőzsdén is ül (ha a tőzsde támogatja), így a bot leállása alatt is véd.

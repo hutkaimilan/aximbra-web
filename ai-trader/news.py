@@ -21,6 +21,7 @@ import httpx
 
 from llm import LLM, LLMError
 from store import Store
+from universe import normalize
 
 log = logging.getLogger("news")
 
@@ -44,8 +45,8 @@ POS_WORDS = ["surge", "rally", "approve", "record", "gain", "jump", "soar", "inf
 NEG_WORDS = ["plunge", "crash", "hack", "ban", "lawsuit", "fall", "drop", "slump", "outflow", "war", "sanction",
              "bankrupt", "default", "fraud", "probe", "exploit", "selloff", "sell-off", "bear", "hike", "liquidat"]
 
-TRIAGE_SYSTEM = """Te egy kockázatkezelési elemző vagy egy kripto- és makropiaci kereskedőcsapatnál.
-Hírcímeket kapsz a világ nagy hírportáljairól. Mindegyikről döntsd el, hogyan hat a megadott piacokra
+TRIAGE_SYSTEM = """Te egy kockázatkezelési elemző vagy egy minden piacon (részvény, ETF, áru, deviza, kripto) kereskedő csapatnál.
+Hírcímeket kapsz a világ nagy hírportáljairól. Mindegyikről döntsd el, mely instrumentumokra és hogyan hat
 a következő órákban és napokban.
 
 Szabályok:
@@ -55,7 +56,10 @@ Szabályok:
 - impact: 0 (lényegtelen) ... 1 (piacmozgató, pl. Fed-döntés, nagy tőzsdecsőd, ETF-jóváhagyás, háború).
   A legtöbb hír 0,3 alatt van; 0,7 fölé csak a valóban rendkívüli kerüljön.
 - urgency: "breaking" ha friss és azonnal mozgathatja az árat; "stale" ha régi vagy már beárazott; egyébként "normal".
-- assets: az érintett bázisdevizák a megadott listából (pl. ["BTC","ETH"]); makrohírnél, ami mindent érint: ["ALL"].
+- assets: az érintett instrumentumok Yahoo-tickerrel (pl. ["TSLA"], ["AAPL","MSFT"], ["GC=F"] arany, ["CL=F"] olaj,
+  ["EURUSD=X"], ["SPY"] a teljes amerikai piac), kriptónál BÁZIS/USDT (pl. ["BTC/USDT"]). Ha egy cég nincs a
+  felsorolt fókuszban, akkor is add meg a tickerét, ha biztosan tudod. Makrohírnél, ami mindent érint: ["ALL"].
+  Ha nem tudod biztosan a tickert, hagyd ki.
 - rationale: egy rövid magyar mondat, miért.
 Minden kapott azonosítóra adj választ."""
 
@@ -96,14 +100,20 @@ def news_uid(title: str) -> str:
     return hashlib.sha1(norm.encode()).hexdigest()[:24]
 
 
-def prefilter_score(text: str, bases: list[str]) -> tuple[float, list[str]]:
+def prefilter_score(text: str, assets) -> tuple[float, list[str]]:
+    """assets: tickerlista (régi forma) vagy {ticker: [kulcsszavak]} szótár (az univerzumból)."""
     t = f" {text.lower()} "
     hits: list[str] = []
     score = 0.0
-    for b in bases:
-        words = ASSET_WORDS.get(b, [b.lower() + " "])
-        if any(w in t for w in words):
-            hits.append(b)
+    if isinstance(assets, dict):
+        for sym, words in assets.items():
+            if any((f" {w}" in t) for w in words):
+                hits.append(sym)
+    else:
+        for b in assets:
+            words = ASSET_WORDS.get(b, [b.lower() + " "])
+            if any(w in t for w in words):
+                hits.append(b)
     if hits:
         score += 0.6
     if any(w in t for w in CRYPTO_WORDS):
@@ -141,14 +151,32 @@ class NewsWatcher:
     store: Store
     llm: LLM
     feeds: list[tuple[str, str]]
-    bases: list[str]
+    keywords_fn: object  # () -> {ticker: [kulcsszavak]}; az univerzum bővülésével változik
     triage_model: str
     triage_effort: str
     health: dict[str, FeedHealth] = field(default_factory=dict)
     max_age_hours: float = 36.0
     min_prefilter: float = 0.3
+    _kw: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self._kw = self.keywords_fn() if callable(self.keywords_fn) else dict(self.keywords_fn or {})
+
+    def _resolve(self, a: str) -> str:
+        """A modell néha bázist ír ("BTC") a pár ("BTC/USDT") helyett: az ismert instrumentumra képezzük."""
+        if a in self._kw or a == "ALL":
+            return a
+        for cand in (f"{a}/USDT", f"{a}/USD", f"{a}-USD"):
+            if cand in self._kw:
+                return cand
+        return a
+
+    @property
+    def bases(self) -> list[str]:
+        return list(self._kw.keys())
 
     async def fetch_all(self, client: httpx.AsyncClient | None = None) -> int:
+        self._kw = self.keywords_fn() if callable(self.keywords_fn) else self.keywords_fn
         own = client is None
         client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0), follow_redirects=True,
@@ -213,7 +241,7 @@ class NewsWatcher:
             if published and now - published > self.max_age_hours * 3600:
                 continue
             summary = clean(e.get("summary"))[:600]
-            score, _ = prefilter_score(f"{title} {summary}", self.bases)
+            score, _ = prefilter_score(f"{title} {summary}", self._kw)
             if self.store.add_news(news_uid(title), name, title, e.get("link"), summary, published, score):
                 added += 1
         h.items_total += added
@@ -249,7 +277,8 @@ class NewsWatcher:
             return None
         lines = [f'{{"id": {x["id"]}, "source": "{x["source"]}", "title": {_q(x["title"])}, "summary": {_q(x["summary"][:240])}}}'
                  for x in batch]
-        prompt = (f"Figyelt piacok: {', '.join(self.bases)}.\nIdő (UTC): {time.strftime('%Y-%m-%d %H:%M', time.gmtime())}\n"
+        focus = [s for s in self.bases if not s.startswith("^")][:120]
+        prompt = (f"Ismert tickerek (részlet): {', '.join(focus)}.\nIdő (UTC): {time.strftime('%Y-%m-%d %H:%M', time.gmtime())}\n"
                   "Hírek (JSON sorok):\n<news>\n" + "\n".join(lines) + "\n</news>")
         try:
             res = await self.llm.create(purpose="triage", model=self.triage_model, system=TRIAGE_SYSTEM,
@@ -260,7 +289,6 @@ class NewsWatcher:
             log.warning("hírértékelés kulcsszavas módra vált: %s", e)
             return None
         ids = {x["id"] for x in batch}
-        allowed = set(self.bases) | {"ALL"}
         out = []
         for it in data.get("items", []):
             try:
@@ -271,7 +299,7 @@ class NewsWatcher:
                 continue
             out.append({
                 "id": nid,
-                "assets": [a for a in (str(s).upper() for s in it.get("assets", [])) if a in allowed][:8],
+                "assets": [self._resolve(a) for a in (normalize(str(x)) for x in it.get("assets", [])) if a][:8],
                 "sentiment": _clamp(it.get("sentiment"), -1, 1),
                 "impact": _clamp(it.get("impact"), 0, 1),
                 "urgency": it.get("urgency") if it.get("urgency") in ("breaking", "normal", "stale") else "normal",
@@ -283,7 +311,7 @@ class NewsWatcher:
         out = []
         for x in batch:
             text = f"{x['title']} {x['summary']}"
-            score, hits = prefilter_score(text, self.bases)
+            score, hits = prefilter_score(text, self._kw)
             out.append({"id": x["id"], "assets": hits or (["ALL"] if score >= 0.6 else []),
                         "sentiment": keyword_sentiment(text), "impact": round(score * 0.5, 2),
                         "urgency": "normal", "rationale": "kulcsszavas becslés (az AI most nem elérhető)"})
@@ -297,6 +325,21 @@ class NewsWatcher:
             "sentiment": x["sentiment"], "impact": x["impact"], "urgency": x["urgency"], "assets": x["assets"],
             "why": x["rationale"],
         } for x in items[:limit] if (x.get("impact") or 0) >= 0.15]
+
+    def mentions(self, hours: float = 12) -> dict[str, dict]:
+        """Ticker → {impact, sentiment, title}: a szkenner ebből tudja, mely instrumentum van hírben."""
+        out: dict[str, dict] = {}
+        for x in self.store.recent_news(time.time() - hours * 3600, limit=400, triaged_only=True):
+            imp = x.get("impact") or 0
+            if imp < 0.3:
+                continue
+            for a in x.get("assets") or []:
+                if a == "ALL":
+                    continue
+                cur = out.get(a)
+                if cur is None or imp > cur["impact"]:
+                    out[a] = {"impact": imp, "sentiment": x.get("sentiment") or 0, "title": x["title"][:160]}
+        return out
 
     def health_report(self) -> list[dict]:
         out = []

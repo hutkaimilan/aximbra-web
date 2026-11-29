@@ -38,14 +38,11 @@ def test_manual_order_via_api(settings):
     with TestClient(create_app(settings, comps), base_url="https://testserver") as c:
         c.post("/api/login", json={"password": "titok-123"})
         assert c.get("/api/state").json()["trading_mode"] == "paper"
-        bad = c.post("/api/order", json={"symbol": "DOGE/USDT", "side": "long", "amount_usd": 100}, headers=H)
+        bad = c.post("/api/order", json={"symbol": "NOPE", "side": "long", "amount_usd": 100}, headers=H)
         assert bad.status_code == 400
         res = c.post("/api/order", json={"symbol": "BTC/USDT", "side": "long", "amount_usd": 100}, headers=H).json()
-        assert res["status"] == "blocked"  # még nincs árfolyam: a kockázati kapu nem enged
+        assert res["status"] == "executed", res  # a friss árat a megbízás előtt lekéri
         c.portal.call(engine._market_step)
-        c.portal.call(engine._sentinel_step)
-        res = c.post("/api/order", json={"symbol": "BTC/USDT", "side": "long", "amount_usd": 100}, headers=H).json()
-        assert res["status"] == "executed", res
         st = c.get("/api/state").json()
         assert len(st["positions"]) == 1
         pid = engine.store.open_positions()[0]["id"]
@@ -68,3 +65,22 @@ def test_no_password_by_default(env):
         assert c.get("/api/state").status_code == 200
         assert c.post("/api/pause").status_code == 403  # a CSRF-védelem marad
         assert c.post("/api/pause", headers=H).status_code == 200
+
+
+def test_watchlist_search_and_scan(settings):
+    comps = build(settings, market=FakeMarket(settings.symbols))
+    comps[1].enabled = False
+    engine = comps[4]
+    with TestClient(create_app(settings, comps), base_url="https://testserver") as c:
+        c.post("/api/login", json={"password": "titok-123"})
+        assert c.post("/api/watchlist", json={"symbol": "NOPE"}, headers=H).status_code == 400
+        assert c.post("/api/watchlist", json={"symbol": "tsla"}, headers=H).json()["symbol"] == "TSLA"
+        assert "TSLA" in c.get("/api/state").json()["focus"]
+        assert c.get("/api/search", params={"q": "tesla"}).json()[0]["symbol"] == "TSLA"
+        r = c.post("/api/scan/run", headers=H).json()
+        assert "TSLA" in r["focus"] and len(r["focus"]) > 3
+        sc = c.get("/api/scan").json()["scan"]
+        assert sc["scanned"] > 100 and sc["top"]
+        assert "ANT" in sc["discovered"]  # a napi mozgók közül felfedezett új cég
+        c.post("/api/watchlist/remove", json={"symbol": "TSLA"}, headers=H)
+        assert "TSLA" not in engine.watch_extra()

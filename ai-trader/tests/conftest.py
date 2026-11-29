@@ -29,18 +29,46 @@ def synth_candles(n=600, tf_s=3600, start=100.0, drift=0.0005, vol=0.01, seed=1,
 
 class FakeMarket:
     exchange_id = "fake"
+    BAD = {"NOPE", "XXXX"}
 
     def __init__(self, symbols, price=100.0):
-        self.symbols = symbols
+        self.symbols = list(symbols)
         self.base = {s: price * (i + 1) for i, s in enumerate(symbols)}
         self.override_price: dict[str, float] = {}
         self.one_minute: dict[str, list] = {}
 
+    def _ensure(self, s):
+        if s in self.BAD:
+            from market import MarketError
+            raise MarketError(f"{s}: nincs adat", transient=False)
+        self.base.setdefault(s, 50.0 + (zlib.crc32(s.encode()) % 200))
+
     async def validate_symbols(self, symbols):
-        return [s for s in symbols if s not in self.symbols]
+        return [s for s in symbols if s in self.BAD]
+
+    def meta(self, symbol):
+        return {"name": f"{symbol} Corp"}
+
+    async def daily(self, symbols):
+        out = {}
+        for s in symbols:
+            if s in self.BAD:
+                continue
+            self._ensure(s)
+            rows = synth_candles(250, 86400, self.base[s], drift=0.002 if s in ("NVDA", "GC=F") else 0.0,
+                                 seed=zlib.crc32(s.encode()) % 1000)
+            out[s] = {"closes": [r[4] for r in rows], "price": rows[-1][4], "ts": time.time(), "currency": "USD", "type": "EQUITY"}
+        return out
+
+    async def movers(self, count=25):
+        return [{"symbol": "ANT", "name": "Anthropic", "change_pct": 11.0, "screen": "most_actives", "currency": "USD"}]
+
+    async def search(self, q):
+        return [{"symbol": "TSLA", "name": "Tesla, Inc.", "type": "EQUITY", "exchange": "NASDAQ"}]
 
     async def ohlcv(self, symbol, tf, limit=500, closed_only=True):
         from config import TIMEFRAME_SECONDS
+        self._ensure(symbol)
         if tf == "1m" and symbol in self.one_minute:
             return self.one_minute[symbol]
         rows = synth_candles(limit, TIMEFRAME_SECONDS[tf], self.base[symbol], seed=zlib.crc32(f"{symbol}{tf}".encode()) % 1000)
@@ -52,6 +80,9 @@ class FakeMarket:
     async def tickers(self, symbols):
         out = {}
         for s in symbols:
+            if s in self.BAD:
+                continue
+            self._ensure(s)
             px = self.override_price.get(s, self.base[s])
             out[s] = {"last": px, "ts": time.time(), "bid": px, "ask": px, "change_24h": 0.0}
         return out
@@ -111,6 +142,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SYMBOLS", "BTC/USDT,ETH/USDT")
     monkeypatch.setenv("APP_PASSWORD", "titok-123")
     monkeypatch.setenv("APP_AUTH", "on")
+    monkeypatch.setenv("WATCHLIST", "none")
     return monkeypatch
 
 

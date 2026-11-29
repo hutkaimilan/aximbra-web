@@ -103,10 +103,26 @@ def _symbols(raw: str) -> list[str]:
     if not out:
         raise ConfigError("SYMBOLS: legalább egy piac kell")
     if len(out) > 20:
-        raise ConfigError("SYMBOLS: legfeljebb 20 piac (költség és kéréskorlát miatt)")
+        raise ConfigError("SYMBOLS: legfeljebb 20 kitűzött kriptopiac")
     quotes = {s.split("/")[1] for s in out}
     if len(quotes) != 1:
         raise ConfigError("SYMBOLS: minden piac ugyanabban a kvótában legyen (pl. mind USDT)")
+    return out
+
+
+def _watchlist(raw: str) -> list[str]:
+    from universe import normalize
+    out: list[str] = []
+    if raw.strip().lower() in ("none", "-", "off"):
+        return out
+    for part in raw.split(","):
+        if not part.strip():
+            continue
+        sym = normalize(part)
+        if not sym or "/" in sym:
+            raise ConfigError(f"WATCHLIST: érvénytelen ticker {part!r} (Yahoo-formátum: TSLA, GC=F, EURUSD=X)")
+        if sym not in out:
+            out.append(sym)
     return out
 
 
@@ -135,7 +151,11 @@ class Settings:
     exchange: str                     # ccxt azonosító: binance, kraken, ...
     data_exchange: str
     exchange_sandbox: bool
-    symbols: list[str]
+    symbols: list[str]                # kitűzött kripto (ccxt): BTC/USDT, ...
+    watchlist: list[str]              # kitűzött egyéb (Yahoo): TSLA, AAPL, GC=F, ...
+    asset_classes: list[str]
+    focus_size: int
+    scan_minutes: int
     quote: str
     decision_tf: str
     context_tfs: list[str]
@@ -193,6 +213,9 @@ class Settings:
     exchange_api_key: str = ""
     exchange_api_secret: str = ""
     exchange_password: str = ""
+    alpaca_key: str = ""
+    alpaca_secret: str = ""
+    alpaca_paper: bool = True
 
     @property
     def is_live(self) -> bool:
@@ -206,6 +229,11 @@ class Settings:
             "data_exchange": self.data_exchange,
             "sandbox": self.exchange_sandbox,
             "symbols": self.symbols,
+            "watchlist": self.watchlist,
+            "asset_classes": self.asset_classes,
+            "focus_size": self.focus_size,
+            "scan_minutes": self.scan_minutes,
+            "alpaca": bool(self.alpaca_key),
             "decision_tf": self.decision_tf,
             "context_tfs": self.context_tfs,
             "allow_short": self.allow_short,
@@ -230,7 +258,12 @@ def load_settings() -> Settings:
     if not exchange.replace("_", "").isalnum():
         raise ConfigError("EXCHANGE: érvénytelen tőzsdeazonosító")
     data_exchange = _str("DATA_EXCHANGE", exchange).lower()
-    symbols = _symbols(_str("SYMBOLS", "BTC/USDT,ETH/USDT,SOL/USDT,BNB/USDT,XRP/USDT"))
+    symbols = _symbols(_str("SYMBOLS", "BTC/USDT,ETH/USDT"))
+    watchlist = _watchlist(_str("WATCHLIST", "TSLA,AAPL,NVDA,SPY,GC=F"))
+    classes = [c.strip().lower() for c in _str("ASSET_CLASSES", "stock,etf,future,forex,crypto").split(",") if c.strip()]
+    for c in classes:
+        if c not in ("stock", "etf", "future", "forex", "crypto"):
+            raise ConfigError(f"ASSET_CLASSES: ismeretlen eszközosztály {c!r}")
 
     decision_tf = _str("DECISION_TIMEFRAME", "1h")
     if decision_tf not in TIMEFRAME_SECONDS:
@@ -243,14 +276,16 @@ def load_settings() -> Settings:
 
     api_key = _str("EXCHANGE_API_KEY")
     api_secret = _str("EXCHANGE_API_SECRET")
+    alpaca_key, alpaca_secret = _str("ALPACA_API_KEY"), _str("ALPACA_API_SECRET")
     if trading_mode == "live":
         if _str("LIVE_TRADING_CONFIRM") != LIVE_CONFIRM_PHRASE:
             raise ConfigError(
                 f"Éles kereskedéshez a LIVE_TRADING_CONFIRM változó értéke pontosan "
                 f"{LIVE_CONFIRM_PHRASE} legyen. Addig a bot nem indul élesben."
             )
-        if not api_key or not api_secret:
-            raise ConfigError("Éles módhoz EXCHANGE_API_KEY és EXCHANGE_API_SECRET kell")
+        if not (api_key and api_secret) and not (alpaca_key and alpaca_secret):
+            raise ConfigError("Éles módhoz tőzsdei kulcs kell: EXCHANGE_API_KEY/SECRET (kripto) és/vagy "
+                              "ALPACA_API_KEY/SECRET (amerikai részvények, ETF-ek)")
 
     s = Settings(
         trading_mode=trading_mode,
@@ -259,6 +294,10 @@ def load_settings() -> Settings:
         data_exchange=data_exchange,
         exchange_sandbox=_bool("EXCHANGE_SANDBOX", False),
         symbols=symbols,
+        watchlist=watchlist,
+        asset_classes=classes,
+        focus_size=_int("FOCUS_SIZE", 16, 4, 40),
+        scan_minutes=_int("SCAN_MINUTES", 60, 0, 1440),
         quote=symbols[0].split("/")[1].split(":")[0],
         decision_tf=decision_tf,
         context_tfs=context_tfs,
@@ -311,6 +350,9 @@ def load_settings() -> Settings:
         exchange_api_key=api_key,
         exchange_api_secret=api_secret,
         exchange_password=_str("EXCHANGE_PASSWORD"),
+        alpaca_key=alpaca_key,
+        alpaca_secret=alpaca_secret,
+        alpaca_paper=_bool("ALPACA_PAPER", True),
     )
     if s.allow_short and s.is_live:
         raise ConfigError("ALLOW_SHORT élesben nem támogatott (spot számlán nincs short)")

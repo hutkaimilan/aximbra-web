@@ -5,6 +5,7 @@ Ciklusok (mind önállóan felügyelve: egy hiba nem állítja le a többit, vis
 - sentinel  (SENTINEL_SECONDS): árfolyam, stop/cél/követő stop, villámriasztás, vészfék, tőkegörbe
 - news      (NEWS_SECONDS):     RSS-hírek, Claude-értékelés; sürgős nagy hír → azonnali döntés
 - search    (SEARCH_MINUTES):   Claude webes keresés, helyzetkép
+- scan      (SCAN_MINUTES):     a teljes univerzum (részvény, ETF, áru, deviza, kripto) rangsorolása → fókuszlista
 - decision  (eseményre):        a döntéshozó futtatása, összevont kiváltó okokkal, korlátozott gyakorisággal
 - reconcile (élesben, 60 mp):   elveszett válaszú megbízások egyeztetése a tőzsdével
 
@@ -29,8 +30,10 @@ from news import NewsWatcher
 from notify import Notifier
 from risk import ENTRY, MarketInfo, Portfolio, RiskGate, Verdict
 from search import WebResearcher
+from scanner import run_scan
 from sentinel import assess
 from store import Store
+from universe import Universe, normalize
 
 log = logging.getLogger("engine")
 
@@ -51,16 +54,25 @@ def fmt(x: float | None, nd: int = 2) -> str:
 class Engine:
     def __init__(self, s: Settings, store: Store, market: Market, broker, llm, notifier: Notifier,
                  news: NewsWatcher | None = None, researcher: WebResearcher | None = None,
-                 brain: Brain | None = None):
+                 brain: Brain | None = None, universe: Universe | None = None):
         self.s, self.store, self.market, self.broker, self.llm, self.notifier = s, store, market, broker, llm, notifier
-        bases = [x.split("/")[0] for x in s.symbols]
-        self.news = news or NewsWatcher(store, llm, s.feeds, bases, s.model_triage, s.effort_triage)
-        self.researcher = researcher or WebResearcher(store, llm, s.model_chat, s.web_search_tool, bases)
-        self.brain = brain or Brain(llm, s.model_decision, s.effort_decision, s.symbols)
+        crypto_pins = list(s.symbols) if "crypto" in s.asset_classes else []
+        self.universe = universe or Universe(s.asset_classes, crypto_pins)
+        self.pinned = crypto_pins + list(s.watchlist)
+        for w in s.watchlist:
+            self.universe.add(w, source="kitűzött")
+        for w in self.store.get("watch_extra", []) or []:
+            try:
+                self.universe.add(w, source="kézi")
+            except ValueError:
+                pass
+        self.news = news or NewsWatcher(store, llm, s.feeds, self.universe.keywords, s.model_triage, s.effort_triage)
+        self.researcher = researcher or WebResearcher(store, llm, s.model_chat, s.web_search_tool, lambda: self.focus)
+        self.brain = brain or Brain(llm, s.model_decision, s.effort_decision)
         self.risk = RiskGate(s)
         self.forecaster = make_forecaster("logit", horizon=6)
         self.tz = ZoneInfo(s.tz)
-        self.symbols = list(s.symbols)
+        self.last_scan: dict | None = self.store.get("last_scan")
 
         self.analysis: dict[str, dict] = {}
         self.candles: dict[tuple[str, str], list] = {}
@@ -83,6 +95,89 @@ class Engine:
         self._tasks: list[asyncio.Task] = []
         self._bg: set[asyncio.Task] = set()
         self.started_at = time.time()
+        self.focus: list[str] = []
+        self._set_focus(self.store.get("focus", []) or [], quiet=True)
+
+    # =============================================================================== fókusz és univerzum
+    @property
+    def symbols(self) -> list[str]:
+        """A most mélyen elemzett instrumentumok (fókuszlista)."""
+        return self.focus
+
+    def watch_extra(self) -> list[str]:
+        return list(self.store.get("watch_extra", []) or [])
+
+    def always_focus(self) -> list[str]:
+        held = [p["symbol"] for p in self.store.open_positions()]
+        req = self.store.get("claude_focus") or {}
+        claude = req.get("symbols", []) if time.time() - req.get("ts", 0) < 6 * 3600 else []
+        out: list[str] = []
+        for x in held + self.pinned + self.watch_extra() + claude:
+            if x not in out:
+                out.append(x)
+        return out
+
+    def _set_focus(self, wanted: list[str], quiet: bool = False) -> None:
+        new: list[str] = []
+        for x in self.always_focus() + list(wanted):
+            if x not in new and self.universe.get(x) is not None:
+                new.append(x)
+        limit = self.s.focus_size + 6
+        held = {p["symbol"] for p in self.store.open_positions()}
+        new = [x for x in new if x in held][:limit] + [x for x in new if x not in held]
+        new = new[:max(limit, len(held))]
+        removed = [x for x in self.focus if x not in new]
+        for sym in removed:
+            self.analysis.pop(sym, None)
+            self._fc_cache.pop(sym, None)
+            self.sentinel_state.pop(sym, None)
+            for k in [k for k in self.candles if k[0] == sym]:
+                self.candles.pop(k, None)
+                self._fetched_at.pop(k, None)
+        added = [x for x in new if x not in self.focus]
+        self.focus = new
+        self.store.set("focus", new)
+        if (added or removed) and not quiet:
+            self.store.event("info", "focus", f"fókusz: +{', '.join(added) or '–'} / −{', '.join(removed) or '–'}")
+
+    def tradable_reason(self, symbol: str) -> str | None:
+        """None, ha az instrumentum kereskedhető; különben az ok."""
+        it = self.universe.get(symbol)
+        if it is None:
+            return f"{symbol} nincs a figyelt instrumentumok között (add hozzá a figyelőlistához)"
+        if not it["tradable"]:
+            return f"{symbol} index: közvetlenül nem kereskedhető (használj ETF-et vagy határidőst)"
+        if it["kind"] not in self.s.asset_classes and it["kind"] != "crypto":
+            return f"{symbol}: a(z) {it['kind']} eszközosztály ki van kapcsolva (ASSET_CLASSES)"
+        ok, why = self.broker.supports(symbol) if hasattr(self.broker, "supports") else (True, "")
+        return None if ok else why
+
+    async def add_watch(self, raw: str, who: str) -> dict:
+        sym = normalize(raw)
+        if not sym:
+            raise ValueError("érvénytelen ticker")
+        if "/" not in sym:
+            missing = await self.market.validate_symbols([sym])
+            if missing:
+                raise ValueError(f"{sym}: nincs ilyen instrumentum (Yahoo-formátum: TSLA, SAP.DE, GC=F, EURUSD=X)")
+        name = (self.market.meta(sym) if hasattr(self.market, "meta") else {}).get("name") or ""
+        self.universe.add(sym, name, source="kézi")
+        extra = self.watch_extra()
+        if sym not in extra:
+            self.store.set("watch_extra", extra + [sym])
+        self._set_focus([sym] + self.focus)
+        self.store.event("info", "watch", f"figyelőlistára került: {sym} {name} ({who})", sym)
+        try:  # azonnali adat és elemzés, hogy ne kelljen a következő körre várni
+            await self._market_symbol(sym)
+            self.prices.update(await self.market.tickers([sym]))
+        except (MarketError, ValueError) as e:
+            log.warning("%s első adatletöltése sikertelen: %s", sym, e)
+        return self.universe.get(sym)
+
+    def remove_watch(self, sym: str, who: str) -> None:
+        self.store.set("watch_extra", [x for x in self.watch_extra() if x != sym])
+        self.store.event("info", "watch", f"lekerült a figyelőlistáról: {sym} ({who})", sym)
+        self._set_focus([x for x in self.focus if x != sym])
 
     # =============================================================================== állapot
     @property
@@ -170,10 +265,15 @@ class Engine:
     # =============================================================================== indítás
     async def start(self) -> None:
         try:
-            missing = await self.market.validate_symbols(self.symbols)
+            missing = await self.market.validate_symbols(self.pinned)
             if missing:
-                self.symbols = [x for x in self.symbols if x not in missing]
-                self.store.event("error", "config", f"ezek a piacok nem léteznek a {self.market.exchange_id} tőzsdén: {', '.join(missing)}")
+                self.pinned = [x for x in self.pinned if x not in missing]
+                held = {p["symbol"] for p in self.store.open_positions()}
+                for m in missing:
+                    if m not in held:
+                        self.universe.remove(m)
+                self._set_focus(self.focus, quiet=True)
+                self.store.event("error", "config", f"ezek az instrumentumok nem érhetők el ({self.market.exchange_id}): {', '.join(missing)}")
         except MarketError as e:
             self.store.event("warn", "market", f"a piaclista most nem tölthető le: {e}; a ciklus újrapróbálja")
         await self.broker.start()
@@ -181,11 +281,7 @@ class Engine:
             # leállás a küldés közben: élesben egyeztetni kell, papíron nem jött létre
             self.store.update_order(o["client_id"], status="unknown" if self.broker.is_live else "failed",
                                     error="újraindulás küldés közben")
-        for sym in self.symbols:
-            try:
-                self.min_notional[sym] = await self.broker.min_notional(sym)
-            except BrokerError:
-                self.min_notional[sym] = 10.0
+        self._set_focus(self.focus, quiet=True)
         self.store.event("info", "start", f"elindult: {self.s.trading_mode} mód, {self.broker.name}, vezérlés: {self.mode}, "
                                           f"AI: {'be' if self.llm.enabled else 'ki – ' + self.llm.disabled_reason}")
         if not self.s.loops:
@@ -195,6 +291,8 @@ class Engine:
                  ("news", self._news_step, self.s.news_seconds)]
         if self.s.search_minutes > 0:
             loops.append(("search", self._search_step, self.s.search_minutes * 60))
+        if self.s.scan_minutes > 0 and hasattr(self.market, "daily"):
+            loops.append(("scan", self._scan_step, self.s.scan_minutes * 60))
         if self.broker.is_live:
             loops.append(("reconcile", self._reconcile_step, 60))
         for name, fn, every in loops:
@@ -211,6 +309,8 @@ class Engine:
         failures = 0
         if name == "search":
             await asyncio.sleep(90)  # induláskor előbb legyen piaci kép és hír
+        if name == "scan":
+            await asyncio.sleep(20)
         while True:
             try:
                 await fn()
@@ -235,11 +335,15 @@ class Engine:
 
     async def _market_step(self) -> None:
         failed = []
-        for sym in self.symbols:
+        for sym in list(self.symbols):
             try:
                 await self._market_symbol(sym)
             except MarketError as e:
                 failed.append(f"{sym}: {e}")
+                if not e.transient and sym not in {p["symbol"] for p in self.store.open_positions()}:
+                    self.store.event("warn", "market", f"{sym} kikerül a fókuszból: {e}", sym)
+                    self.universe.remove(sym)
+                    self._set_focus([x for x in self.focus if x != sym])
         if failed and len(failed) == len(self.symbols):
             raise MarketError("; ".join(failed)[:400])
         if failed:
@@ -249,7 +353,13 @@ class Engine:
         tf = self.s.decision_tf
         tf_s = TIMEFRAME_SECONDS[tf]
         key = (sym, tf)
-        if self._due(key, min(tf_s, 300)) or key not in self.candles:
+        if sym not in self.min_notional:
+            try:
+                self.min_notional[sym] = await self.broker.min_notional(sym)
+            except BrokerError:
+                self.min_notional[sym] = 10.0
+        refresh = min(tf_s, 300) if "/" in sym else min(tf_s, 600)  # a Yahoo-t kíméljük
+        if self._due(key, refresh) or key not in self.candles:
             prev = self.candles.get(key)
             if prev is None:
                 # induláskor hosszú múlt (lapozva): az előrejelző ettől lesz statisztikailag értékelhető
@@ -307,7 +417,8 @@ class Engine:
 
     # =============================================================================== villámriasztó + pozíciók
     async def _sentinel_step(self) -> None:
-        self.prices.update({k: v for k, v in (await self.market.tickers(self.symbols)).items()})
+        watch = list(dict.fromkeys(self.symbols + [p["symbol"] for p in self.store.open_positions()]))
+        self.prices.update({k: v for k, v in (await self.market.tickers(watch)).items()})
         for sym in self.symbols:
             key = (sym, "1m")
             if self._due(key, 55) or key not in self.candles:
@@ -429,6 +540,19 @@ class Engine:
             if res["data"].get("risk_level") == "high":
                 self.trigger("web_risk", True, None, "a webes keresés magas kockázatot jelez")
 
+    async def _scan_step(self) -> None:
+        res = await run_scan(self.market, self.universe, self.news.mentions(12), self.always_focus(),
+                             self.s.focus_size, self.s.allow_short)
+        self.last_scan = res
+        self.store.set("last_scan", res)
+        before = set(self.focus)
+        self._set_focus(res["focus"])
+        added = [x for x in self.focus if x not in before]
+        self.store.event("info", "scan", f"szkenner: {res['scanned']} instrumentum, {res['seconds']} mp; új a fókuszban: "
+                                         f"{', '.join(added) or '–'}", None, {"discovered": res["discovered"][:20]})
+        if added:
+            self.trigger("scan", False, None, "új instrumentumok a fókuszban: " + ", ".join(added))
+
     # =============================================================================== döntés
     def trigger(self, reason: str, urgent: bool, symbol: str | None = None, detail: str = "") -> None:
         self._triggers.append({"reason": reason, "urgent": urgent, "symbol": symbol, "detail": detail[:300], "ts": time.time()})
@@ -502,13 +626,26 @@ class Engine:
                 "stop": p["stop"], "take_profit": p["take_profit"], "held_hours": round((now - p["opened_at"]) / 3600, 1),
             })
         markets = {}
+        why = (self.last_scan or {}).get("why", {})
         for sym in self.symbols:
             a = self.analysis.get(sym)
             if not a:
                 continue
-            markets[sym] = {"tf": a["tf"], "context": a["context"], "forecast": a["forecast"],
-                            "sentinel": {k: v for k, v in (self.sentinel_state.get(sym) or {}).items() if k != "ts"},
-                            "ticker": self.prices.get(sym)}
+            it = self.universe.get(sym) or {}
+            tick = self.prices.get(sym) or {}
+            fc = a["forecast"]
+            fc_compact = {"available": fc.get("available"), "horizon_bars": fc.get("horizon_bars"),
+                          "range_1sigma": fc.get("range_1sigma"), "reason": fc.get("reason"),
+                          "targets": {k: {x: v.get(x) for x in ("p", "base_rate", "quality")} for k, v in (fc.get("targets") or {}).items()}}
+            markets[sym] = {"name": it.get("name"), "kind": it.get("kind"),
+                            "market_open": bool(tick.get("ts") and now - tick["ts"] < 1800),
+                            "tradable_reason": self.tradable_reason(sym),
+                            "why_in_focus": why.get(sym), "tf": a["tf"], "context": a["context"], "forecast": fc_compact,
+                            "sentinel": {k: v for k, v in (self.sentinel_state.get(sym) or {}).items() if k in ("z5", "drop15", "alert")},
+                            "price": tick.get("last"), "change_24h_pct": tick.get("change_24h")}
+        scan = self.last_scan or {}
+        scan_view = [{k: r.get(k) for k in ("symbol", "name", "kind", "price", "ret_1d", "ret_20d", "ret_60d", "trend_up",
+                                             "breakout", "breakdown", "unusual_z", "score", "bias")} for r in (scan.get("top") or [])[:25]]
         recent = []
         for d in self.store.decisions(3):
             raw = d.get("raw") or {}
@@ -534,6 +671,8 @@ class Engine:
                        "min_reward_risk": self.s.min_reward_risk, "allow_short": self.s.allow_short,
                        "fee_rate": self.s.fee_rate},
             "markets": markets,
+            "market_scan": {"age_min": int((now - scan["ts"]) / 60) if scan.get("ts") else None,
+                            "scanned": scan.get("scanned"), "top": scan_view, "macro": scan.get("macro", {})},
             "news": self.news.digest(12, 20),
             "web_research": self.researcher.latest(8),
             "recent_decisions": recent,
@@ -544,7 +683,21 @@ class Engine:
     async def run_decision(self, triggers: list[dict]) -> dict:
         async with self._decision_lock:
             ctx = await self.build_context(triggers)
-            data, meta = await self.brain.decide(ctx)
+            data, meta = await self.brain.decide(ctx, list(ctx["markets"].keys()) or self.symbols)
+            reqs = [x for x in (normalize(r) for r in data.get("focus_requests", [])) if x][:6]
+            if reqs:
+                ok = [r for r in reqs if self.universe.get(r) is not None]
+                for r in reqs:
+                    if r not in ok and "/" not in r:
+                        try:
+                            if not await self.market.validate_symbols([r]):
+                                self.universe.add(r, (self.market.meta(r) if hasattr(self.market, "meta") else {}).get("name", ""),
+                                                  source="AI")
+                                ok.append(r)
+                        except MarketError:
+                            pass
+                self.store.set("claude_focus", {"ts": time.time(), "symbols": ok})
+                self._set_focus(self.focus + ok)
             self._last_decision_ts = time.time()
             nxt = [d["next_check_minutes"] for d in data["decisions"] if d.get("next_check_minutes")]
             self._next_check_ts = time.time() + min(nxt) * 60 if nxt and meta["source"] == "ai" else 0.0
@@ -567,6 +720,9 @@ class Engine:
         pf = await self.portfolio(fresh_cash=True)
         action = p.get("action")
         if action in ENTRY:
+            why = self.tradable_reason(p.get("symbol", ""))
+            if why:
+                return Verdict(False, why)
             last = self.store.last_closed(p.get("symbol", ""))
             loss_ts = last["closed_at"] if last and (last["pnl"] or 0) < 0 else None
             return self.risk.check_entry(p, pf, self.market_info(p.get("symbol", "")), "ai" if source in ("ai", "rules") else source,

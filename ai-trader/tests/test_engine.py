@@ -34,7 +34,7 @@ async def make(settings, handler=None, mode="auto"):
 def open_long_handler(stop_frac=0.97, tp_frac=1.06):
     def h(kw):
         ctx = json.loads(kw["messages"][0]["content"])
-        price = ctx["markets"]["BTC/USDT"]["ticker"]["last"]
+        price = ctx["markets"]["BTC/USDT"]["price"]
         return text_response(decision_json([
             dec("BTC/USDT", "OPEN_LONG", stop_loss=price * stop_frac, take_profit=price * tp_frac),
             dec("ETH/USDT"),
@@ -246,7 +246,7 @@ def test_news_triage_ai_ignores_unknown_ids(settings):
         eng.store.add_news("u1", "Bloomberg", "Bitcoin plunges after exchange hack", "https://x", "", time.time(), 1.0)
         eng.store.add_news("u2", "BBC", "Weather is nice", None, "", time.time(), 0.0)
         urgent = await eng.news.triage()
-        assert len(urgent) == 1 and urgent[0]["assets"] == ["BTC"]
+        assert len(urgent) == 1 and urgent[0]["assets"] == ["BTC/USDT", "FAKE"]  # a bázis a kriptopárra képződik
         d = eng.news.digest()
         assert d and d[0]["impact"] == 0.9
         await eng.stop()

@@ -20,11 +20,16 @@ log = logging.getLogger("brain")
 
 ACTIONS = ("OPEN_LONG", "OPEN_SHORT", "CLOSE", "REDUCE", "ADJUST", "HOLD")
 
-SYSTEM = """Te egy fegyelmezett, kockázattudatos portfóliómenedzser vagy, aki 0–24-ben kriptopiacokon kereskedik.
+SYSTEM = """Te egy fegyelmezett, kockázattudatos portfóliómenedzser vagy, aki 0–24-ben minden piacon kereskedik:
+részvények (Tesla, Apple, Nvidia, ...), ETF-ek, határidős áruk (arany, olaj, ...), devizák és kripto. Minden ár USD-ben van.
 Célod a kockázattal korrigált hozam hosszú távon; a tőke megőrzése előbb jön, mint a nyereség.
 
 Mit kapsz (JSON):
-- markets: piaconként a döntési idősík (lezárt gyertyák) és a kiegészítő idősíkok mutatói, kulcsszintek,
+- market_scan: a teljes univerzum (több száz instrumentum) szkennerének rangsora napi adatokból, plusz "macro"
+  (S&P 500, Nasdaq, VIX, 10 éves hozam, dollárindex, ...) a kockázati környezet megítéléséhez.
+- markets: a fókuszlista instrumentumai mélyen: név, típus (stock/etf/future/forex/crypto), market_open (nyitva van-e
+  most a piaca), tradable_reason (ha nem null, nem kereskedhető), why_in_focus, a döntési idősík (lezárt gyertyák) és a
+  kiegészítő idősíkok mutatói, kulcsszintek,
   a "forecast" (walk-forward logisztikus modell: up / crash / pump valószínűség a következő horizon_bars
   gyertyára, base_rate = történeti gyakoriság, oos_auc = a modell mért előnye korábban nem látott adaton),
   "sentinel" (percalapú villámriasztó állapota) és friss árfolyam.
@@ -51,7 +56,13 @@ Hogyan gondolkodj:
 6. Ha egy korábbi döntésed rossznak bizonyult, írj róla rövid tanulságot (lessons), hogy legközelebb jobban dönts.
    Csak valódi, általánosítható tanulságot írj; ha nincs, üres lista.
 
-Kimenet: a megadott JSON-séma. Minden figyelt piacra pontosan egy döntés. A szöveges mezők magyarul,
+7. Zárt piacon (market_open=false) nem lehet nyitni; részvénynél számolj az éjszakai/hétvégi árréssel (gap): ilyenkor
+   kisebb méret vagy szélesebb, szint mögötti stop. A kripto 0–24, a devizák és határidősök hétköznap szinte végig nyitva.
+8. Diverzifikálj: ne legyen minden pozíció ugyanabban az irányban ugyanarra a kockázatra (pl. csupa tech vagy csupa kripto).
+9. focus_requests: ha a szkennerben vagy a hírekben olyan instrumentumot látsz, amit a következő körben mélyen meg
+   akarsz nézni, add meg a tickerét (Yahoo-formátum: TSLA, SAP.DE, GC=F, EURUSD=X; kripto: BTC/USDT), legfeljebb 6-ot.
+
+Kimenet: a megadott JSON-séma. A markets minden instrumentumára pontosan egy döntés. A szöveges mezők magyarul,
 tömören (thesis legfeljebb 3 mondat). confidence: 0–1, mennyire vagy biztos a döntésedben.
 Ne ígérj nyereséget, és ne találj ki adatot, ami nincs a bemenetben."""
 
@@ -98,8 +109,9 @@ SCHEMA = {
             },
         },
         "lessons": {"type": "array", "items": {"type": "string"}},
+        "focus_requests": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["market_view", "risk_regime", "decisions", "lessons"],
+    "required": ["market_view", "risk_regime", "decisions", "lessons", "focus_requests"],
     "additionalProperties": False,
 }
 
@@ -122,7 +134,8 @@ def validate(data: dict, symbols: list[str]) -> dict:
     """A modell kimenetének tisztítása: ismeretlen piac, rossz érték, hiányzó mező ne jusson tovább."""
     out = {"market_view": str(data.get("market_view", ""))[:3000],
            "risk_regime": data.get("risk_regime") if data.get("risk_regime") in ("calm", "normal", "elevated", "extreme") else "normal",
-           "decisions": [], "lessons": [str(x)[:300] for x in (data.get("lessons") or [])[:3] if str(x).strip()]}
+           "decisions": [], "lessons": [str(x)[:300] for x in (data.get("lessons") or [])[:3] if str(x).strip()],
+           "focus_requests": [str(x).strip().upper()[:25] for x in (data.get("focus_requests") or [])[:6] if str(x).strip()]}
     seen = set()
     for d in data.get("decisions") or []:
         sym = str(d.get("symbol", "")).upper()
@@ -197,10 +210,10 @@ def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | N
 
 
 class Brain:
-    def __init__(self, llm: LLM, model: str, effort: str, symbols: list[str]):
-        self.llm, self.model, self.effort, self.symbols = llm, model, effort, symbols
+    def __init__(self, llm: LLM, model: str, effort: str):
+        self.llm, self.model, self.effort = llm, model, effort
 
-    async def decide(self, context: dict) -> tuple[dict, dict]:
+    async def decide(self, context: dict, symbols: list[str]) -> tuple[dict, dict]:
         """(döntések, meta). A meta: source=ai|rules, model, cost_usd, note."""
         ok, why = self.llm.available("decision")
         if ok:
@@ -209,18 +222,18 @@ class Brain:
                     purpose="decision", model=self.model, system=SYSTEM,
                     messages=[{"role": "user", "content": json.dumps(context, ensure_ascii=False, sort_keys=True, default=str)}],
                     max_tokens=16000, effort=self.effort, output_schema=SCHEMA)
-                data = validate(res.json(), self.symbols)
+                data = validate(res.json(), symbols)
                 return data, {"source": "ai", "model": res.model, "cost_usd": res.cost_usd, "note": ""}
             except LLMError as e:
                 why = str(e)
                 log.warning("AI-döntés helyett szabályalapú: %s", why)
-        return self.rules(context, why), {"source": "rules", "model": None, "cost_usd": 0.0, "note": why}
+        return self.rules(context, why, symbols), {"source": "rules", "model": None, "cost_usd": 0.0, "note": why}
 
-    def rules(self, context: dict, why: str) -> dict:
+    def rules(self, context: dict, why: str, symbols: list[str]) -> dict:
         positions = {p["symbol"]: p for p in context.get("portfolio", {}).get("positions", [])}
         decisions = []
-        for sym in self.symbols:
+        for sym in symbols:
             m = context.get("markets", {}).get(sym, {})
             decisions.append(rule_decision(sym, m.get("tf"), m.get("forecast"), positions.get(sym)))
         return {"market_view": f"Szabályalapú döntés ({why}).", "risk_regime": "normal",
-                "decisions": decisions, "lessons": [], "generated_at": time.time()}
+                "decisions": decisions, "lessons": [], "focus_requests": [], "generated_at": time.time()}

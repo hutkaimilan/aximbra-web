@@ -9,8 +9,13 @@ Az éles adaptert valódi pénz előtt a tőzsde teszthálózatán (EXCHANGE_SAN
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+import time
 from dataclasses import dataclass
+
+import httpx
 
 import ccxt.async_support as ccxt
 
@@ -42,6 +47,9 @@ class Fill:
 class PaperBroker:
     is_live = False
     name = "paper"
+
+    def supports(self, symbol: str) -> tuple[bool, str]:
+        return True, ""
 
     def __init__(self, store: Store, start_equity: float, fee_rate: float, slippage: float):
         self.store, self.fee_rate, self.slippage = store, fee_rate, slippage
@@ -101,6 +109,9 @@ class PaperBroker:
 
 class CcxtBroker:
     is_live = True
+
+    def supports(self, symbol: str) -> tuple[bool, str]:
+        return ("/" in symbol, "" if "/" in symbol else "a kriptotőzsde csak kriptopárt kezel")
 
     def __init__(self, exchange, quote: str, fee_rate: float):
         self.ex = exchange
@@ -250,3 +261,203 @@ class CcxtBroker:
 def _camel(snake: str) -> str:
     head, *rest = snake.split("_")
     return head + "".join(w.capitalize() for w in rest)
+
+
+ALPACA_SYMBOL = re.compile(r"^[A-Z]{1,5}(-[A-Z])?$")
+
+
+class AlpacaBroker:
+    """Amerikai részvények és ETF-ek (Tesla, Apple, SPY, ...) az Alpaca REST API-ján. Töredékrészvény is.
+
+    ALPACA_PAPER=on (alap) esetén az Alpaca ingyenes papírszámlájára megy: így valódi brókeren, kockázat
+    nélkül próbálható ki az éles út. A megbízás idempotens (client_order_id), a válasz elvesztésekor egyeztet.
+    """
+    is_live = True
+    name = "alpaca"
+
+    def __init__(self, key: str, secret: str, paper: bool = True, client: httpx.AsyncClient | None = None,
+                 fee_rate: float = 0.0, fill_timeout: float = 15.0):
+        self.fill_timeout = fill_timeout
+        self.base = "https://paper-api.alpaca.markets" if paper else "https://api.alpaca.markets"
+        self.client = client or httpx.AsyncClient(timeout=15, headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret})
+        self.fee_rate = fee_rate
+
+    @staticmethod
+    def to_alpaca(symbol: str) -> str:
+        return symbol.replace("-", ".")
+
+    def supports(self, symbol: str) -> tuple[bool, str]:
+        ok = bool(ALPACA_SYMBOL.match(symbol))
+        return ok, "" if ok else "az Alpaca csak amerikai részvényt/ETF-et kezel"
+
+    async def _req(self, method: str, path: str, **kw) -> dict | list | None:
+        try:
+            r = await self.client.request(method, self.base + path, **kw)
+        except (httpx.TimeoutException, httpx.NetworkError) as e:
+            if method == "POST":
+                raise BrokerUnknown(f"Alpaca: a válasz elveszett ({type(e).__name__})") from e
+            raise BrokerError(f"Alpaca nem érhető el ({type(e).__name__})") from e
+        if r.status_code == 404:
+            return None
+        if r.status_code in (401, 403):
+            raise BrokerError("Alpaca: elutasított kulcs vagy jogosultság")
+        if r.status_code == 422 or r.status_code == 400:
+            raise BrokerError(f"Alpaca elutasította: {r.text[:200]}")
+        if r.status_code >= 500 and method == "POST":
+            raise BrokerUnknown(f"Alpaca szerverhiba ({r.status_code}) megbízás közben")
+        if r.status_code >= 400:
+            raise BrokerError(f"Alpaca HTTP {r.status_code}: {r.text[:160]}")
+        return r.json() if r.content else {}
+
+    async def start(self) -> None:
+        acct = await self._req("GET", "/v2/account")
+        if not acct or acct.get("trading_blocked"):
+            raise BrokerError("az Alpaca-számla nem kereskedhet")
+
+    async def cash(self) -> float:
+        acct = await self._req("GET", "/v2/account") or {}
+        return float(acct.get("cash") or 0)
+
+    async def min_notional(self, symbol: str) -> float:
+        return 1.0
+
+    async def _held(self, symbol: str) -> float:
+        pos = await self._req("GET", f"/v2/positions/{self.to_alpaca(symbol)}")
+        return float((pos or {}).get("qty") or 0)
+
+    async def _order(self, symbol: str, side: str, qty: float, client_id: str) -> dict:
+        body = {"symbol": self.to_alpaca(symbol), "qty": f"{qty:.6f}".rstrip("0").rstrip("."), "side": side,
+                "type": "market", "time_in_force": "day", "client_order_id": client_id}
+        o = await self._req("POST", "/v2/orders", json=body)
+        deadline = time.time() + self.fill_timeout
+        while o and o.get("status") not in ("filled", "canceled", "rejected", "expired") and time.time() < deadline:
+            await asyncio.sleep(1)
+            o = await self._req("GET", f"/v2/orders/{o['id']}") or o
+        if not o or o.get("status") != "filled":
+            if o and o.get("id") and o.get("status") not in ("canceled", "rejected", "expired"):
+                await self._req("DELETE", f"/v2/orders/{o['id']}")
+            if o and float(o.get("filled_qty") or 0) > 0:
+                return o  # részteljesülés: a teljesült részt rögzítjük
+            raise BrokerError(f"az Alpaca-megbízás nem teljesült ({(o or {}).get('status')}); zárt piac?")
+        return o
+
+    async def fill_from_order(self, symbol: str, o: dict, ref_price: float) -> Fill:
+        qty = float(o.get("filled_qty") or 0)
+        px = float(o.get("filled_avg_price") or ref_price)
+        if qty <= 0:
+            raise BrokerError("a megbízás nem teljesült")
+        return Fill(px, qty, qty * px * self.fee_rate, str(o.get("id")))
+
+    async def open(self, symbol: str, side: str, qty: float, ref_price: float, client_id: str) -> Fill:
+        if side != "long":
+            raise BrokerError("élesben csak long részvénypozíció támogatott")
+        return await self.fill_from_order(symbol, await self._order(symbol, "buy", qty, client_id), ref_price)
+
+    async def close(self, symbol: str, side: str, qty: float, ref_price: float, client_id: str, entry_price: float) -> Fill:
+        held = await self._held(symbol)
+        amount = min(qty, held)
+        if amount <= 0:
+            raise NothingToSell(f"nincs {symbol} a számlán")
+        return await self.fill_from_order(symbol, await self._order(symbol, "sell", amount, client_id), ref_price)
+
+    async def place_stop(self, symbol: str, qty: float, stop: float, client_id: str) -> str | None:
+        body = {"symbol": self.to_alpaca(symbol), "qty": f"{qty:.6f}".rstrip("0").rstrip("."), "side": "sell",
+                "type": "stop", "stop_price": f"{stop:.2f}", "time_in_force": "gtc", "client_order_id": client_id}
+        try:
+            o = await self._req("POST", "/v2/orders", json=body)
+            return str(o.get("id")) if o else None
+        except BrokerError as e:
+            log.warning("Alpaca stop nem helyezhető el (%s): %s — a bot figyeli helyette", symbol, e)
+            return None
+
+    async def cancel_stop(self, symbol: str, order_id: str | None) -> None:
+        if order_id:
+            try:
+                await self._req("DELETE", f"/v2/orders/{order_id}")
+            except BrokerError as e:
+                log.warning("Alpaca stop törlése sikertelen: %s", e)
+
+    async def order_status(self, symbol: str, order_id: str | None) -> dict | None:
+        if not order_id:
+            return None
+        try:
+            o = await self._req("GET", f"/v2/orders/{order_id}")
+        except BrokerError:
+            return None
+        if o and o.get("status") == "filled":
+            o = {**o, "status": "closed", "filled": float(o.get("filled_qty") or 0)}
+        return o
+
+    async def find_order(self, symbol: str, client_id: str, since_ms: int) -> dict | None:
+        o = await self._req("GET", "/v2/orders:by_client_order_id", params={"client_order_id": client_id})
+        if o and float(o.get("filled_qty") or 0) > 0:
+            return {**o, "status": "closed", "filled": float(o["filled_qty"])}
+        return None
+
+    async def aclose(self) -> None:
+        await self.client.aclose()
+
+
+class BrokerRouter:
+    """Éles mód: minden instrumentum a hozzá illő brókerhez megy (kripto → ccxt, US részvény/ETF → Alpaca)."""
+    is_live = True
+
+    def __init__(self, brokers: list):
+        self.brokers = brokers
+        self.name = "+".join(b.name for b in brokers) or "nincs"
+
+    def supports(self, symbol: str) -> tuple[bool, str]:
+        reasons = []
+        for b in self.brokers:
+            ok, why = b.supports(symbol)
+            if ok:
+                return True, ""
+            reasons.append(why)
+        return False, "élesben ehhez nincs bróker beállítva (" + "; ".join(reasons or ["nincs éles bróker"]) + ")"
+
+    def _b(self, symbol: str):
+        for b in self.brokers:
+            if b.supports(symbol)[0]:
+                return b
+        raise BrokerError(self.supports(symbol)[1])
+
+    async def start(self) -> None:
+        for b in self.brokers:
+            await b.start()
+
+    async def cash(self) -> float:
+        total = 0.0
+        for b in self.brokers:
+            total += await b.cash()  # USDT ≈ USD
+        return total
+
+    async def min_notional(self, symbol: str) -> float:
+        try:
+            return await self._b(symbol).min_notional(symbol)
+        except BrokerError:
+            return 10.0
+
+    async def open(self, symbol, side, qty, ref_price, client_id):
+        return await self._b(symbol).open(symbol, side, qty, ref_price, client_id)
+
+    async def close(self, symbol, side, qty, ref_price, client_id, entry_price):
+        return await self._b(symbol).close(symbol, side, qty, ref_price, client_id, entry_price)
+
+    async def place_stop(self, symbol, qty, stop, client_id):
+        return await self._b(symbol).place_stop(symbol, qty, stop, client_id)
+
+    async def cancel_stop(self, symbol, order_id):
+        return await self._b(symbol).cancel_stop(symbol, order_id)
+
+    async def order_status(self, symbol, order_id):
+        return await self._b(symbol).order_status(symbol, order_id)
+
+    async def find_order(self, symbol, client_id, since_ms):
+        return await self._b(symbol).find_order(symbol, client_id, since_ms)
+
+    async def fill_from_order(self, symbol, order, ref_price):
+        return await self._b(symbol).fill_from_order(symbol, order, ref_price)
+
+    async def aclose(self) -> None:
+        for b in self.brokers:
+            await b.aclose()

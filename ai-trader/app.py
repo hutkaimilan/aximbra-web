@@ -21,12 +21,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from broker import CcxtBroker, PaperBroker
+from broker import AlpacaBroker, BrokerRouter, CcxtBroker, PaperBroker
 from chat import Chat, e_state
 from config import ConfigError, Settings, load_settings
 from engine import Engine
 from llm import LLM
-from market import Market, make_exchange
+from market import Market, MarketRouter, YahooMarket, make_exchange
+from universe import normalize
 from notify import Notifier
 from store import Store
 
@@ -47,13 +48,21 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
 
     llm = LLM(store, s.ai_enabled, s.ai_daily_budget_usd, day_start, fallbacks=s.claude_fallbacks, client=llm_client)
     if market is None:
-        same = s.is_live and s.exchange_sandbox and s.data_exchange == s.exchange
-        market = Market(s.data_exchange, make_exchange(s.data_exchange, sandbox=same))
+        crypto = None
+        if "crypto" in s.asset_classes:
+            same = s.is_live and s.exchange_sandbox and s.data_exchange == s.exchange
+            crypto = Market(s.data_exchange, make_exchange(s.data_exchange, sandbox=same))
+        market = MarketRouter(crypto, YahooMarket())
     if broker is None:
         if s.is_live:
-            ex = make_exchange(s.exchange, api_key=s.exchange_api_key, secret=s.exchange_api_secret,
-                               password=s.exchange_password, sandbox=s.exchange_sandbox)
-            broker = CcxtBroker(ex, s.quote, s.fee_rate)
+            brokers = []
+            if s.exchange_api_key:
+                ex = make_exchange(s.exchange, api_key=s.exchange_api_key, secret=s.exchange_api_secret,
+                                   password=s.exchange_password, sandbox=s.exchange_sandbox)
+                brokers.append(CcxtBroker(ex, s.quote, s.fee_rate))
+            if s.alpaca_key:
+                brokers.append(AlpacaBroker(s.alpaca_key, s.alpaca_secret, s.alpaca_paper))
+            broker = BrokerRouter(brokers)
         else:
             broker = PaperBroker(store, s.paper_start_equity, s.fee_rate, s.slippage)
     notifier = Notifier(s.telegram_token, s.telegram_chat_id, s.ntfy_topic)
@@ -125,8 +134,12 @@ class ModeIn(BaseModel):
     mode: str = Field(pattern="^(auto|approve|manual)$")
 
 
+class SymbolIn(BaseModel):
+    symbol: str = Field(min_length=1, max_length=30)
+
+
 class OrderIn(BaseModel):
-    symbol: str = Field(min_length=3, max_length=30)
+    symbol: str = Field(min_length=1, max_length=30)
     side: str = Field(pattern="^(long|short)$")
     amount_usd: float = Field(gt=0, le=10_000_000)
     stop_loss: float | None = Field(default=None, gt=0)
@@ -232,7 +245,12 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
             a = eng.analysis.get(sym) or {}
             tf = a.get("tf") or {}
             fc = (a.get("forecast") or {}).get("targets", {})
-            markets[sym] = {"price": eng.price(sym), "change_24h": (eng.prices.get(sym) or {}).get("change_24h"),
+            it = eng.universe.get(sym) or {}
+            tick = eng.prices.get(sym) or {}
+            markets[sym] = {"name": it.get("name"), "kind": it.get("kind"), "price": eng.price(sym),
+                            "change_24h": tick.get("change_24h"),
+                            "open": bool(tick.get("ts") and time.time() - tick["ts"] < 1800),
+                            "why": ((eng.last_scan or {}).get("why") or {}).get(sym),
                             "trend": tf.get("trend"), "rsi": tf.get("rsi"), "atr_pct": tf.get("atr_pct"),
                             "forecast": {k: {"p": v.get("p"), "base": v.get("base_rate"), "q": v.get("quality"),
                                              "auc": v.get("oos_auc")} for k, v in fc.items()},
@@ -242,6 +260,8 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
         wins = [c for c in closed if (c["pnl"] or 0) > 0]
         start_eq = eng.store.get("paper_start_equity") if not eng.broker.is_live else None
         return {**base, "settings": eng.s.public_summary(), "markets": markets, "health": eng.health(),
+                "focus": eng.focus, "pinned": eng.pinned, "watch_extra": eng.watch_extra(),
+                "universe_size": len(eng.universe.items),
                 "start_error": state.get("start_error"),
                 "equity_curve": [[int(x["ts"]), round(x["equity"], 2)] for x in eq[-2000:]],
                 "stats": {"closed_trades": len(closed), "win_rate": round(len(wins) / len(closed), 3) if closed else None,
@@ -330,12 +350,72 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
         eng: Engine = need(req, True)
         return {"ok": eng.reject(pid, "felület")}
 
+    @app.get("/api/scan")
+    async def scan(req: Request):
+        eng: Engine = need(req)
+        return {"scan": eng.last_scan, "focus": eng.focus, "pinned": eng.pinned, "watch_extra": eng.watch_extra(),
+                "universe": len(eng.universe.items)}
+
+    @app.post("/api/scan/run")
+    async def scan_run(req: Request):
+        eng: Engine = need(req, True)
+        try:
+            await eng._scan_step()
+        except Exception as e:  # a hiba a felületen jelenjen meg, ne 500-ként
+            raise HTTPException(503, f"a szkenner most nem futott le: {e}") from e
+        return {"ok": True, "focus": eng.focus}
+
+    @app.get("/api/search")
+    async def search(req: Request, q: str):
+        eng: Engine = need(req)
+        if not q.strip():
+            return []
+        local = [it for it in eng.universe.items.values()
+                 if q.lower() in it["symbol"].lower() or q.lower() in (it.get("name") or "").lower()][:10]
+        remote = []
+        if hasattr(eng.market, "search"):
+            try:
+                remote = await eng.market.search(q.strip()[:60])
+            except Exception:
+                remote = []
+        seen, out = set(), []
+        for r in [{"symbol": x["symbol"], "name": x["name"], "type": x["kind"]} for x in local] + remote:
+            if r["symbol"] not in seen:
+                seen.add(r["symbol"])
+                out.append(r)
+        return out[:15]
+
+    @app.post("/api/watchlist")
+    async def watch_add(body: SymbolIn, req: Request):
+        eng: Engine = need(req, True)
+        try:
+            return await eng.add_watch(body.symbol, "felület")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/watchlist/remove")
+    async def watch_remove(body: SymbolIn, req: Request):
+        eng: Engine = need(req, True)
+        eng.remove_watch(body.symbol.strip().upper(), "felület")
+        return {"ok": True}
+
     @app.post("/api/order")
     async def order(body: OrderIn, req: Request):
         eng: Engine = need(req, True)
-        if body.symbol not in eng.symbols:
-            raise HTTPException(400, "ismeretlen piac")
-        p = {"symbol": body.symbol, "action": "OPEN_LONG" if body.side == "long" else "OPEN_SHORT",
+        sym = normalize(body.symbol)
+        if not sym:
+            raise HTTPException(400, "érvénytelen ticker")
+        if eng.universe.get(sym) is None or sym not in eng.focus:
+            try:
+                await eng.add_watch(sym, "kézi megbízás")
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+        if sym not in eng.prices or time.time() - (eng.prices[sym].get("ts") or 0) > 60:
+            try:
+                eng.prices.update(await eng.market.tickers([sym]))
+            except Exception:
+                pass  # a kockázati kapu jelzi, ha nincs friss ár
+        p = {"symbol": sym, "action": "OPEN_LONG" if body.side == "long" else "OPEN_SHORT",
              "amount_usd": body.amount_usd, "stop_loss": body.stop_loss, "take_profit": body.take_profit,
              "thesis": "kézi megbízás a felületről", "confidence": 1.0}
         return await eng.submit(p, "manual")

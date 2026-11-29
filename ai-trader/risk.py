@@ -68,8 +68,6 @@ class RiskGate:
             return Verdict(False, "a vészfék (max. visszaesés) aktív: új pozíció nem nyitható")
         if pf.paused:
             return Verdict(False, "a kereskedés szüneteltetve")
-        if sym not in s.symbols:
-            return Verdict(False, f"{sym} nincs a figyelt piacok között")
         if side == "short" and not s.allow_short:
             return Verdict(False, "short nem engedélyezett (ALLOW_SHORT=off)")
         if pf.position(sym):
@@ -82,8 +80,8 @@ class RiskGate:
         price = mi.price
         if not price or price <= 0:
             return Verdict(False, "nincs érvényes árfolyam")
-        if now - mi.price_ts > 120:
-            return Verdict(False, f"elavult árfolyam ({int(now - mi.price_ts)} mp)")
+        if now - mi.price_ts > 300:
+            return Verdict(False, f"a piac zárva vagy elavult az árfolyam ({int(now - mi.price_ts) // 60} perce nem frissült)")
         if self.daily_loss_hit(pf):
             return Verdict(False, f"elérte a napi veszteségkorlátot ({s.daily_loss_limit:.0%}); ma nincs új nyitás")
         if source == "ai" and last_loss_close_ts and s.loss_cooldown_bars > 0:

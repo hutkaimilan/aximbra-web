@@ -17,8 +17,9 @@ from store import Store
 log = logging.getLogger("search")
 
 SEARCH_SYSTEM = """Te egy piaci hírszerző elemző vagy. Feladatod a webes keresővel megtalálni, mi történt az
-elmúlt órákban, ami a megadott piacokat mozgathatja: makro (Fed, infláció, kamatok, dollár), szabályozás
-(SEC, ETF-ek), tőzsdei események (csődök, feltörések, kivezetések), geopolitika, nagy tőkemozgások.
+elmúlt órákban, ami a megadott instrumentumokat (részvények, ETF-ek, áruk, devizák, kripto) vagy a teljes piacot
+mozgathatja: makro (Fed, infláció, kamatok, dollár), gyorsjelentések, felvásárlások, szabályozás, csődök,
+geopolitika, nagy tőkemozgások.
 
 Szabályok:
 - Megbízható, nagy forrásokra támaszkodj (Reuters, Bloomberg, FT, WSJ, CNBC, AP, BBC, CoinDesk, The Block).
@@ -26,7 +27,7 @@ Szabályok:
 - Ne találj ki eseményt. Ha nincs érdemi hír, mondd ki.
 - Válaszod: legfeljebb 8 magyar nyelvű pont (mi történt, mikor, kinek a forrása, melyik piacot érinti),
   majd a legvégén EGY ```json``` blokk pontosan ezzel a szerkezettel:
-  {"bias": {"<BÁZIS>": <-1..1>}, "risk_level": "low|elevated|high", "key_events": ["..."]}"""
+  {"bias": {"<TICKER>": <-1..1>}, "risk_level": "low|elevated|high", "key_events": ["..."]}"""
 
 JSON_BLOCK = re.compile(r"```json\s*(\{.*?\})\s*```", re.S)
 
@@ -44,7 +45,7 @@ def parse_digest(text: str, bases: list[str]) -> dict:
     if isinstance(bias, dict):
         for k, v in bias.items():
             k = str(k).upper()
-            if k in bases or k == "ALL":
+            if k in bases or k == "ALL" or k.split("/")[0] in {b.split("/")[0] for b in bases}:
                 try:
                     data["bias"][k] = max(-1.0, min(1.0, float(v)))
                 except (TypeError, ValueError):
@@ -74,8 +75,13 @@ def collect_sources(blocks: list) -> list[dict]:
 
 
 class WebResearcher:
-    def __init__(self, store: Store, llm: LLM, model: str, tool_type: str, bases: list[str]):
-        self.store, self.llm, self.model, self.tool_type, self.bases = store, llm, model, tool_type, bases
+    def __init__(self, store: Store, llm: LLM, model: str, tool_type: str, bases):
+        self.store, self.llm, self.model, self.tool_type = store, llm, model, tool_type
+        self._bases = bases  # lista vagy függvény (a fókuszlista változik)
+
+    @property
+    def bases(self) -> list[str]:
+        return list(self._bases() if callable(self._bases) else self._bases)
 
     def tool(self, max_uses: int = 3) -> dict:
         return {"type": self.tool_type, "name": "web_search", "max_uses": max_uses}

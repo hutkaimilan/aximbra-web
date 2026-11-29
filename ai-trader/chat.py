@@ -13,11 +13,17 @@ import logging
 import time
 
 from llm import LLM, LLMError
+from universe import normalize
 
 log = logging.getLogger("chat")
 
 SYSTEM = """Te az AI Trader vagy: egy 0–24-ben futó, Claude-alapú kereskedőbot, aki most a tulajdonosával beszél.
+Minden piacon dolgozol: részvények (bármely tőzsdei cég), ETF-ek, határidős áruk (arany, olaj, ...), devizák, kripto.
 Magyarul válaszolj, tömören és őszintén.
+
+- Ha egy cégről vagy instrumentumról kérdeznek, amit nem ismersz biztosan, a search_instrument eszközzel keresd meg
+  a tickerét. Ha nincs a fókuszban, a get_market automatikusan felveszi, és pár perc múlva teljes elemzés lesz róla.
+- A get_scan a teljes piac szkennerének rangsorát adja (mi mozog, mi tör ki, mi van hírben).
 
 - Tényeket (árak, pozíciók, előrejelzés, hírek) mindig az eszközeidből vegyél; ne becsülj fejből.
   Friss eseményre, amit a hírekben nem látsz, használd a webes keresőt.
@@ -44,21 +50,25 @@ class Chat:
         self.engine, self.llm, self.model, self.effort = engine, llm, model, effort
         self.store = engine.store
         self._lock = asyncio.Lock()
-        syms = engine.symbols
+        sym = {"type": "string", "description": "Ticker. Részvény/ETF/áru/deviza Yahoo-formátumban (TSLA, AAPL, SAP.DE, GC=F, EURUSD=X), kripto: BTC/USDT"}
         self.tools = [
             _tool("get_portfolio", "Tőke, készpénz, nyitott pozíciók, függő javaslatok, vezérlési mód és állapot.", {}),
             _tool("get_market", "Egy piac teljes képe: mutatók több idősíkon, kulcsszintek, előrejelző valószínűségek, villámriasztó.",
-                  {"symbol": {"type": "string", "enum": syms}}),
+                  {"symbol": sym}),
+            _tool("search_instrument", "Instrumentum keresése név alapján (pl. 'tesla', 'arany', 'siemens'); tickert ad vissza.",
+                  {"query": {"type": "string"}}),
+            _tool("get_scan", "A teljes piac szkennerének legutóbbi rangsora és a makrokép (indexek, VIX, hozamok, dollár).", {}),
+            _tool("add_to_watchlist", "Instrumentum felvétele a tartós figyelőlistára (mindig mélyen elemzi).", {"symbol": sym}),
             _tool("get_news", "A nagy hírportálok értékelt hírei az elmúlt órákból (hatás és hangulat szerint).",
                   {"hours": {"type": "integer"}}),
             _tool("get_decisions", "A legutóbbi döntések indoklással és forgatókönyvekkel.", {"limit": {"type": "integer"}}),
             _tool("run_analysis", "Azonnali teljes döntési kör (minden piac). Auto módban a döntés végre is hajtódik.", {}),
             _tool("propose_trade", "Kézi vétel/short javaslat. Nem hajtja végre: a tulajdonos a felületen hagyja jóvá.",
-                  {"symbol": {"type": "string", "enum": syms}, "side": {"type": "string", "enum": ["long", "short"]},
+                  {"symbol": sym, "side": {"type": "string", "enum": ["long", "short"]},
                    "amount_usd": {"type": "number"}, "stop_loss": NUM_OR_NULL, "take_profit": NUM_OR_NULL,
                    "note": {"type": "string"}}),
             _tool("close_position", "Nyitott pozíció zárása vagy csökkentése azonnal (fraction: 0–1, 1 = teljes zárás).",
-                  {"symbol": {"type": "string", "enum": syms}, "fraction": {"type": "number"}}),
+                  {"symbol": sym, "fraction": {"type": "number"}}),
             _tool("set_control_mode", "Óvatosabb vezérlési módra váltás: approve (az AI javasol, te hagyod jóvá) vagy manual (csak tanács).",
                   {"mode": {"type": "string", "enum": ["approve", "manual"]}}),
             _tool("pause_trading", "Új nyitások szüneteltetése (a meglévő pozíciók stopjai továbbra is védenek).", {}),
@@ -120,12 +130,29 @@ class Chat:
         if name == "get_portfolio":
             return await e_state(e)
         if name == "get_market":
-            sym = a.get("symbol")
+            sym = normalize(a.get("symbol", "")) or ""
             an = e.analysis.get(sym)
             if not an:
-                return {"error": f"{sym}: még nincs elemzés (indulás után néhány perc)"}
-            return {"symbol": sym, "price": e.prices.get(sym), "decision_tf": e.s.decision_tf, **an,
+                if sym not in e.focus:
+                    await e.add_watch(sym, "chat")
+                    e.trigger("watch", False, sym, "chatből kért elemzés")
+                    return {"info": f"{sym} felvéve a fókuszba; a teljes elemzés 1–2 percen belül kész. Addig a szkenner adata:",
+                            "scan": next((r for r in ((e.last_scan or {}).get("top") or []) if r["symbol"] == sym), None)}
+                return {"error": f"{sym}: az elemzés még készül (1–2 perc)"}
+            fc = an["forecast"]
+            return {"symbol": sym, "info": e.universe.get(sym), "price": e.prices.get(sym), "decision_tf": e.s.decision_tf,
+                    "tf": an["tf"], "context": an["context"],
+                    "forecast": {k: fc.get(k) for k in ("available", "horizon_bars", "range_1sigma", "targets", "reason")},
                     "sentinel": e.sentinel_state.get(sym)}
+        if name == "search_instrument":
+            return {"results": await e.market.search(str(a.get("query", ""))[:60]) if hasattr(e.market, "search") else []}
+        if name == "get_scan":
+            sc = e.last_scan or {}
+            return {"age_min": int((time.time() - sc["ts"]) / 60) if sc.get("ts") else None, "scanned": sc.get("scanned"),
+                    "focus": e.focus, "why": sc.get("why"), "top": (sc.get("top") or [])[:30], "macro": sc.get("macro")}
+        if name == "add_to_watchlist":
+            it = await e.add_watch(str(a.get("symbol", "")), "chat")
+            return {"added": it}
         if name == "get_news":
             hours = max(1, min(72, int(a.get("hours") or 12)))
             return {"news": e.news.digest(hours, 30), "web_research": e.researcher.latest(24)}

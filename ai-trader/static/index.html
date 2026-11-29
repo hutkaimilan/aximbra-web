@@ -79,7 +79,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
   </div>
 </header>
 <nav id="tabs">
-  <button data-t="overview" class="on">Áttekintés</button><button data-t="market">Piac</button>
+  <button data-t="overview" class="on">Áttekintés</button><button data-t="scan">Szkenner</button><button data-t="market">Piac</button>
   <button data-t="decisions">Döntések</button><button data-t="news">Hírek</button>
   <button data-t="chat">Chat</button><button data-t="log">Napló</button>
 </nav>
@@ -106,14 +106,14 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
     <div class="card">
       <h2>Kézi megbízás</h2>
       <form id="orderForm" class="row">
-        <select id="oSym"></select>
+        <input id="oSym" list="symList" placeholder="Ticker (TSLA, GC=F, BTC/USDT…)" required style="width:190px" autocomplete="off">
         <select id="oSide"><option value="long">Vétel (long)</option><option value="short">Short</option></select>
-        <input id="oAmt" type="number" min="1" step="any" placeholder="Összeg USDT" required style="width:140px">
+        <input id="oAmt" type="number" min="1" step="any" placeholder="Összeg USD" required style="width:140px">
         <input id="oStop" type="number" step="any" placeholder="Stop (opc.)" style="width:110px">
         <input id="oTp" type="number" step="any" placeholder="Cél (opc.)" style="width:110px">
         <button class="primary" type="submit">Küldés</button>
       </form>
-      <div class="muted" style="font-size:12px;margin-top:6px">Stop nélkül 2×ATR stopot teszek. A kockázati korlátok a kézi megbízásra is érvényesek.</div>
+      <div class="muted" style="font-size:12px;margin-top:6px">Bármely részvény, ETF, áru, deviza vagy kripto. Stop nélkül 2×ATR stopot teszek. A kockázati korlátok a kézi megbízásra is érvényesek; zárt piacon nem nyit.</div>
     </div>
   </div>
   <div class="card" style="margin-top:12px" id="propCard"><h2>Jóváhagyásra vár</h2><div id="proposals" class="muted">Nincs függő javaslat.</div></div>
@@ -125,6 +125,27 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
     <div class="card"><h2>Eredmény</h2><table id="stats"></table></div>
   </div>
   <p class="disclaimer">Figyelem: a bot döntései valószínűségeken alapulnak, nem garantálnak nyereséget. A rövid távú árfolyam nem jelezhető előre megbízhatóan; a cél a fegyelmezett kockázatkezelés és egy kicsi, mérhető előny. Valódi pénzt csak hónapokig tartó, pozitív papírkereskedés után érdemes rábízni.</p>
+</section>
+
+<section id="t-scan" class="hide">
+  <div class="card">
+    <div class="row"><h2 style="margin:0">Keresés bármely instrumentumra</h2></div>
+    <div class="row" style="margin-top:10px">
+      <input id="searchQ" placeholder="Cégnév vagy ticker: tesla, siemens, arany, EURUSD…" style="flex:1;min-width:200px" autocomplete="off">
+      <button id="searchGo" class="primary">Keresés</button>
+    </div>
+    <div id="searchRes" style="margin-top:8px"></div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <div class="row"><h2 style="margin:0">Fókusz és figyelőlista</h2><span class="sp"></span><span id="univ" class="muted"></span></div>
+    <div id="focusList" class="row" style="margin-top:10px"></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">A fókuszt a szkenner óránként frissíti a teljes piacból; a kitűzött, a kézzel felvett és a nyitott pozíciós instrumentumok mindig benne maradnak. Ezekről dönt Claude.</div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>Makrokép</h2><div id="macro" class="row"></div></div>
+  <div class="card" style="margin-top:12px">
+    <div class="row"><h2 style="margin:0">Teljes piaci rangsor</h2><span class="sp"></span><span id="scanAge" class="muted"></span><button id="scanRun">Szkennelés most</button></div>
+    <div class="scroll" style="margin-top:8px"><table id="scanTable"></table></div>
+  </div>
 </section>
 
 <section id="t-market" class="hide">
@@ -158,6 +179,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
 </main>
 </div>
 <div class="toast" id="toast"></div>
+<datalist id="symList"></datalist>
 
 <script>
 "use strict";
@@ -175,6 +197,7 @@ const fmt = (x, d = 2) => x === null || x === undefined || isNaN(x) ? "–" :
   (Math.abs(x) >= 100 ? Number(x).toLocaleString("hu-HU", {maximumFractionDigits: d}) : Number(x).toPrecision(6).replace(/\.?0+$/, ""));
 const pct = (x, d = 2) => x === null || x === undefined ? "–" : (x >= 0 ? "+" : "") + (x * 100).toFixed(d) + "%";
 const tm = ts => new Date(ts * 1000).toLocaleString("hu-HU", {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"});
+const KIND = {stock: "részvény", etf: "ETF", future: "határidős", forex: "deviza", crypto: "kripto", index: "index"};
 const ACT = {OPEN_LONG: "Vétel", OPEN_SHORT: "Short", CLOSE: "Zárás", REDUCE: "Csökkentés", ADJUST: "Módosítás", HOLD: "Tartás"};
 const ST = {pending: "vár", executed: "végrehajtva", blocked: "elutasítva (kockázat)", rejected: "elutasítva", expired: "lejárt", failed: "sikertelen", unknown: "egyeztetés", approved: "jóváhagyva"};
 let S = null, lastEvent = 0, tab = "overview", chart = null, candleSeries = null, eqChart = null, eqSeries = null, priceLines = [];
@@ -205,7 +228,7 @@ function setTab(t) {
   tab = t;
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
   document.querySelectorAll("main > section").forEach(s => s.classList.toggle("hide", s.id !== "t-" + t));
-  if (t === "market") loadMarket(); if (t === "decisions") loadDecisions(); if (t === "news") loadNews(); if (t === "chat") loadChat();
+  if (t === "market") loadMarket(); if (t === "scan") loadScan(); if (t === "decisions") loadDecisions(); if (t === "news") loadNews(); if (t === "chat") loadChat();
 }
 
 async function refresh() {
@@ -214,7 +237,7 @@ async function refresh() {
   $("#tmode").className = "badge " + (S.trading_mode === "live" ? "live" : "paper");
   $("#cmode").textContent = {auto: "Auto", approve: "Jóváhagyás", manual: "Kézi"}[S.control_mode];
   $("#flags").textContent = (S.halted ? "🛑 vészfék " : "") + (S.paused ? "⏸ szünet" : "");
-  $("#equity").textContent = fmt(S.equity) + " " + (S.settings.symbols[0] || "").split("/")[1];
+  $("#equity").textContent = fmt(S.equity) + " USD";
   $("#daypnl").textContent = pct(S.day_pnl_pct); $("#daypnl").className = S.day_pnl_pct >= 0 ? "good" : "bad";
   const b = S.ai_budget; $("#aicost").textContent = b.enabled ? `$${b.spent_today_usd.toFixed(2)} / $${b.budget_usd}` : "ki";
   $("#health").className = "dot " + (S.health.ok ? "ok" : "bad");
@@ -230,9 +253,13 @@ async function refresh() {
 }
 
 function fillSymbols() {
-  for (const id of ["#oSym", "#mSym"]) {
-    const s = $(id); if (s.options.length) continue;
-    S.settings.symbols.forEach(x => s.append(el("option", {value: x, text: x})));
+  const key = S.focus.join(",");
+  if (fillSymbols._k !== key) {
+    fillSymbols._k = key;
+    const ms = $("#mSym"), cur = ms.value;
+    ms.replaceChildren(...S.focus.map(x => el("option", {value: x, text: `${x} — ${(S.markets[x] || {}).name || ""}`})));
+    if (S.focus.includes(cur)) ms.value = cur;
+    $("#symList").replaceChildren(...S.focus.map(x => el("option", {value: x, label: (S.markets[x] || {}).name || ""})));
   }
   const tf = $("#mTf");
   if (!tf.options.length) [S.settings.decision_tf, ...S.settings.context_tfs, "1m"].forEach(x => tf.append(el("option", {value: x, text: x})));
@@ -288,9 +315,11 @@ function renderMarkets() {
       el("div", {class: "bar sp"}, el("i", {style: `width:${Math.round((f[k].p || 0) * 100)}%;background:${k === "crash" ? "var(--bad)" : "var(--accent)"}`})),
       el("span", {class: "muted", text: `${Math.round((f[k].p || 0) * 100)}% (átl. ${Math.round((f[k].base || 0) * 100)}%)`})) : null;
     box.append(el("div", {class: "card", style: "cursor:pointer", onclick: () => { $("#mSym").value = sym; setTab("market"); }},
-      el("div", {class: "row"}, el("b", {text: sym}), el("span", {class: "sp"}), el("b", {text: fmt(m.price)}),
+      el("div", {class: "row"}, el("b", {text: sym}), el("span", {class: "pill", text: KIND[m.kind] || m.kind || ""}),
+        el("span", {class: "muted", style: "font-size:12px", text: m.open ? "● nyitva" : "○ zárva"}), el("span", {class: "sp"}), el("b", {text: fmt(m.price)}),
         el("span", {class: (m.change_24h || 0) >= 0 ? "good" : "bad", text: m.change_24h === null || m.change_24h === undefined ? "" : (m.change_24h >= 0 ? "+" : "") + Number(m.change_24h).toFixed(2) + "%"})),
-      el("div", {class: "muted", style: "margin:4px 0 8px", text: `Trend: ${m.trend || "–"} · RSI ${fmt(m.rsi)} · villám z ${s.z5 ?? "–"}${s.alert ? " ⚠️ " + s.alert.kind : ""}`}),
+      el("div", {style: "font-size:12px", text: m.name || ""}),
+      el("div", {class: "muted", style: "margin:4px 0 8px", text: `Trend: ${m.trend || "–"} · RSI ${fmt(m.rsi)} · villám z ${s.z5 ?? "–"}${s.alert ? " ⚠️ " + s.alert.kind : ""}${m.why ? " · " + m.why : ""}`}),
       fcLine("up", "emelkedés"), fcLine("crash", "zuhanás"),
       f.up ? el("div", {class: "muted", style: "font-size:11px;margin-top:4px", text: `Modell: ${f.up.q || "–"}${f.up.auc ? " (AUC " + f.up.auc + ")" : ""}`}) : null));
   }
@@ -320,11 +349,59 @@ function chartOpts(h) {
     timeScale: {timeVisible: true, secondsVisible: false}, rightPriceScale: {borderVisible: false}, crosshair: {mode: 1}};
 }
 
+async function addWatch(sym, open = true) {
+  try { await post("/api/watchlist", {symbol: sym}); toast(`${sym} felvéve; a teljes elemzés 1–2 perc.`); await refresh();
+    if (open) { fillSymbols._k = null; fillSymbols(); $("#mSym").value = sym; setTab("market"); } }
+  catch (e) { toast("Hiba: " + e.message); }
+}
+async function doSearch() {
+  const q = $("#searchQ").value.trim(); if (!q) return;
+  const box = $("#searchRes"); box.textContent = "Keresés…";
+  try {
+    const r = await api("/api/search?q=" + encodeURIComponent(q)); box.replaceChildren();
+    if (!r.length) box.textContent = "Nincs találat.";
+    r.forEach(x => box.append(el("div", {class: "item row"}, el("b", {text: x.symbol}), el("span", {text: x.name || ""}),
+      el("span", {class: "pill", text: x.type || ""}), el("span", {class: "muted", text: x.exchange || ""}), el("span", {class: "sp"}),
+      el("button", {class: "primary", text: "Elemzés / figyelés", onclick: () => addWatch(x.symbol)}))));
+  } catch (e) { box.textContent = "Hiba: " + e.message; }
+}
+$("#searchGo").addEventListener("click", doSearch);
+$("#searchQ").addEventListener("keydown", e => { if (e.key === "Enter") doSearch(); });
+$("#scanRun").addEventListener("click", async () => {
+  $("#scanRun").disabled = true; toast("Szkennelés a teljes piacon…");
+  try { await post("/api/scan/run"); await loadScan(); await refresh(); } catch (e) { toast(e.message); } finally { $("#scanRun").disabled = false; }
+});
+async function loadScan() {
+  const d = await api("/api/scan").catch(() => null); if (!d) return;
+  $("#univ").textContent = `Univerzum: ${d.universe} instrumentum`;
+  const fl = $("#focusList"); fl.replaceChildren();
+  for (const sym of d.focus) {
+    const extra = d.watch_extra.includes(sym), pinned = d.pinned.includes(sym);
+    fl.append(el("span", {class: "pill", style: "font-size:13px;padding:4px 10px;cursor:pointer", title: (d.scan?.why || {})[sym] || "",
+      onclick: () => { $("#mSym").value = sym; setTab("market"); }}, sym + (pinned ? " 📌" : extra ? " ★" : ""),
+      extra ? el("span", {style: "margin-left:6px", text: "✕", onclick: async ev => { ev.stopPropagation(); await post("/api/watchlist/remove", {symbol: sym}); loadScan(); refresh(); }}) : null));
+  }
+  const sc = d.scan; const mb = $("#macro"); mb.replaceChildren();
+  if (!sc) { $("#scanAge").textContent = "még nem futott"; return; }
+  $("#scanAge").textContent = `${tm(sc.ts)} · ${sc.scanned} instrumentum · ${sc.seconds} mp`;
+  Object.entries(sc.macro || {}).forEach(([k, v]) => mb.append(el("div", {class: "card", style: "padding:8px 12px;min-width:130px"},
+    el("div", {class: "muted", style: "font-size:12px", text: v.name}), el("b", {text: fmt(v.price)}),
+    el("div", {class: (v.ret_5d || 0) >= 0 ? "good" : "bad", style: "font-size:12px", text: `5 nap ${pct(v.ret_5d)} · ${v.trend}`}))));
+  const t = $("#scanTable"); t.replaceChildren(el("tr", {}, ...["#", "Ticker", "Név", "Típus", "Ár", "1 nap", "20 nap", "60 nap", "Jelek", "Pont", ""].map(h => el("th", {text: h}))));
+  sc.top.forEach((r, i) => t.append(el("tr", {},
+    el("td", {class: "muted", text: i + 1}), el("td", {}, el("b", {text: r.symbol})), el("td", {text: (r.name || "").slice(0, 28)}),
+    el("td", {text: KIND[r.kind] || r.kind}), el("td", {text: fmt(r.price)}),
+    el("td", {class: (r.ret_1d || 0) >= 0 ? "good" : "bad", text: pct(r.ret_1d, 1)}), el("td", {text: pct(r.ret_20d, 1)}), el("td", {text: pct(r.ret_60d, 1)}),
+    el("td", {style: "font-size:12px", text: [r.breakout && "csúcs", r.breakdown && "mélypont", r.trend_up && "trend↑", r.trend_down && "trend↓", Math.abs(r.unusual_z || 0) >= 2 && `szokatlan ${(+r.unusual_z).toFixed(1)}σ`, r.news && "hír"].filter(Boolean).join(", ")}),
+    el("td", {text: (+r.score).toFixed(2)}),
+    el("td", {}, d.focus.includes(r.symbol) ? el("span", {class: "muted", text: "fókuszban"}) : el("button", {text: "Elemzés", onclick: () => addWatch(r.symbol)})))));
+}
+
 $("#mSym").addEventListener("change", loadMarket); $("#mTf").addEventListener("change", loadMarket);
 async function loadMarket() {
   if (!S) return;
   let d; try { d = await api(`/api/candles?symbol=${encodeURIComponent($("#mSym").value)}&tf=${encodeURIComponent($("#mTf").value)}`); }
-  catch (e) { toast(e.message); return; }
+  catch (e) { $("#mPrice").textContent = "Az adatok még töltődnek (1–2 perc), vagy ehhez az idősíkhoz nincs adat."; return; }
   if (window.LightweightCharts) {
     if (!chart) {
       chart = LightweightCharts.createChart($("#chart"), chartOpts(380)); candleSeries = chart.addCandlestickSeries();
