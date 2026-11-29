@@ -141,6 +141,14 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
     <div id="focusList" class="row" style="margin-top:10px"></div>
     <div class="muted" style="font-size:12px;margin-top:6px">A fókuszt a szkenner óránként frissíti a teljes piacból; a kitűzött, a kézzel felvett és a nyitott pozíciós instrumentumok mindig benne maradnak. Ezekről dönt Claude.</div>
   </div>
+  <div class="card" style="margin-top:12px">
+    <div class="row"><h2 style="margin:0">Önfejlesztés</h2><span class="sp"></span><span id="autoAge" class="muted"></span><button id="autoRun">Önértékelés most</button></div>
+    <div id="autoLast" class="muted" style="margin:8px 0"></div>
+    <div id="playbook" class="row" style="margin-bottom:8px"></div>
+    <div id="autoNotes" style="white-space:pre-wrap;font-size:13px"></div>
+    <h2 style="margin:14px 0 6px">A bot saját figyelőlistája</h2><div id="aiWatch"></div>
+    <div class="muted" style="font-size:12px;margin-top:8px">A bot a paramétereit és a figyelőlistáját magától hangolja, de csak az általad beállított kereteken belül: a kockázatot csak szigoríthatja. A vészféket, a veszteséghatárokat és az éles/papír kapcsolót csak te állíthatod.</div>
+  </div>
   <div class="card" style="margin-top:12px"><h2>Makrokép</h2><div id="macro" class="row"></div></div>
   <div class="card" style="margin-top:12px">
     <div class="row"><h2 style="margin:0">Teljes piaci rangsor</h2><span class="sp"></span><span id="scanAge" class="muted"></span><button id="scanRun">Szkennelés most</button></div>
@@ -368,12 +376,31 @@ async function doSearch() {
 $("#searchGo").addEventListener("click", doSearch);
 $("#searchQ").addEventListener("keydown", e => { if (e.key === "Enter") doSearch(); });
 $("#scanRun").addEventListener("click", async () => {
-  $("#scanRun").disabled = true; toast("Szkennelés a teljes piacon…");
-  try { await post("/api/scan/run"); await loadScan(); await refresh(); } catch (e) { toast(e.message); } finally { $("#scanRun").disabled = false; }
+  $("#scanRun").disabled = true; toast("Szkennelés a teljes piacon (~20 mp)…", 8000);
+  try { await post("/api/scan/run?full=true"); await loadScan(); await refresh(); } catch (e) { toast(e.message); } finally { $("#scanRun").disabled = false; }
 });
+$("#autoRun").addEventListener("click", async () => {
+  $("#autoRun").disabled = true; toast("Önértékelés… (fél perc is lehet)", 6000);
+  try { await post("/api/autonomy/run"); await loadAuto(); } catch (e) { toast(e.message); } finally { $("#autoRun").disabled = false; }
+});
+const PB = {min_confidence: "min. meggyőződés", risk_per_trade: "kockázat / kötés", max_open_positions: "max. pozíció", min_reward_risk: "min. nyereség/kockázat", focus_size: "fókusz mérete"};
+async function loadAuto() {
+  const d = await api("/api/autonomy").catch(() => null); if (!d) return;
+  $("#autoAge").textContent = d.last ? `utoljára ${tm(d.last.ts)}` : `${d.hours} óránként fut`;
+  $("#autoLast").textContent = d.last ? d.last.assessment : "Még nem futott önértékelés (az első az indulás után kb. 7 perccel).";
+  const pb = $("#playbook"); pb.replaceChildren();
+  Object.entries(d.playbook).forEach(([k, v]) => { const dflt = d.defaults[k], b = d.bounds[k];
+    pb.append(el("span", {class: "pill", style: "font-size:13px;padding:4px 10px", title: `keret: ${b[0]} … ${b[1]}`}, `${PB[k] || k}: `, el("b", {text: v}), v !== dflt ? el("span", {class: "muted", text: ` (alap ${dflt})`}) : null)); });
+  $("#autoNotes").textContent = d.notes ? "Jegyzeteim:\n" + d.notes : "";
+  const aw = $("#aiWatch"); aw.replaceChildren(); const ents = Object.entries(d.ai_watch);
+  if (!ents.length) aw.append(el("div", {class: "muted", text: "Még üres."}));
+  ents.forEach(([sym, v]) => aw.append(el("div", {class: "item row"}, el("b", {text: sym}), el("span", {text: v.why}), el("span", {class: "sp"}),
+    el("span", {class: "muted", text: `${Math.round((Date.now() / 1000 - v.ts) / 86400)} napja`}))));
+  $("#univ").textContent = `Univerzum: ${d.universe.toLocaleString("hu-HU")} instrumentum (ebből ${d.listed.toLocaleString("hu-HU")} a teljes tőzsdei listából)`;
+}
 async function loadScan() {
+  loadAuto();
   const d = await api("/api/scan").catch(() => null); if (!d) return;
-  $("#univ").textContent = `Univerzum: ${d.universe} instrumentum`;
   const fl = $("#focusList"); fl.replaceChildren();
   for (const sym of d.focus) {
     const extra = d.watch_extra.includes(sym), pinned = d.pinned.includes(sym);

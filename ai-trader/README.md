@@ -43,6 +43,23 @@ telefonra telepíthető) vezérlőpulttal, grafikonnal, döntésnaplóval és ch
 A nem dolláros instrumentumokat (pl. SAP.DE euróban) a friss árfolyammal USD-re váltja. Zárt piacon nem nyit; a
 részvények éjszakai/hétvégi árrését (gap) a stop a nyitáskor kezeli.
 
+## Önállóság és önfejlesztés
+
+A bot nem csak végrehajt: `AUTONOMY_HOURS` (alap 6) óránként önértékelést végez (`autonomy.py`), ahol Claude átnézi a
+saját teljesítményét (nyerési arány, átlagos R, forrásonkénti eredmény, utolsó kötések) és a piacot, majd:
+
+- **felveszi a saját figyelőlistájára** a szkenner és a hírek alapján ígéretesnek ítélt instrumentumokat (a teljes
+  ~11 000 papíros tőzsdei listából; max. 25, körönként max. 5, 14 nap után lejár, ha nem tartja újra);
+- **hangolja a paramétereit** (min. meggyőződés, kockázat/kötés, max. pozíció, min. nyereség/kockázat, fókuszméret);
+- **jegyzetet ír magának** arról, mi működik és mi nem; ez minden döntésnél visszakerül a promptba;
+- **tanulságokat** rögzít.
+
+**Keretek (kódban, a bot nem éri el):** a kockázatot a bot csak *szigoríthatja* a te beállításodhoz képest (a
+`RISK_PER_TRADE`, `MAX_OPEN_POSITIONS`, `MIN_CONFIDENCE`, `MIN_REWARD_RISK` a plafon/padló). A vészféket (`KILL_DRAWDOWN`),
+a napi veszteséghatárt, a megbízásonkénti maximumot, a papír/éles kapcsolót, az API-kulcsokat és a saját forráskódját
+nem módosíthatja. Okai: egy veszteségsorozat után a bot a saját védelmét lazítaná, és egy hibás önmódosítás pénzzel
+a háttérben gyorsan sokat veszíthetne. A plafonokat a Railway-en te emeled, ha akarod.
+
 ## Vezérlési módok
 
 - **Auto:** a bot önállóan nyit és zár (a kockázati korlátokon belül).
@@ -82,7 +99,9 @@ Helyben: `pip install -r requirements-dev.txt && pytest -q && uvicorn app:app --
 | `SYMBOLS` | `BTC/USDT,ETH/USDT` | kitűzött kriptopárok (ccxt) |
 | `WATCHLIST` | `TSLA,AAPL,NVDA,SPY,GC=F` | kitűzött egyéb instrumentumok (Yahoo-ticker); `none` = nincs |
 | `ASSET_CLASSES` | `stock,etf,future,forex,crypto` | engedélyezett eszközosztályok |
-| `FOCUS_SIZE` / `SCAN_MINUTES` | `16` / `60` | a mélyen elemzett instrumentumok száma, a szkenner gyakorisága |
+| `FOCUS_SIZE` / `SCAN_MINUTES` | `16` / `60` | a mélyen elemzett instrumentumok kiinduló száma, a szkenner gyakorisága |
+| `ALL_LISTED` / `SCAN_FULL_HOURS` | `on` / `6` | a teljes tőzsdei lista (~11 000 részvény és ETF) betöltése, és hány óránként szkenneli végig |
+| `AUTONOMY_HOURS` | `6` | önértékelés gyakorisága (0 = ki) |
 | `EXCHANGE` / `DATA_EXCHANGE` | `binance` | ccxt-azonosító (pl. `kraken`) |
 | `DECISION_TIMEFRAME` / `CONTEXT_TIMEFRAMES` | `1h` / `15m,4h,1d` | döntési és kiegészítő idősíkok |
 | `CLAUDE_MODEL` | `claude-opus-5-5` | döntés; `CLAUDE_TRIAGE_MODEL`, `CLAUDE_CHAT_MODEL` külön is állítható |

@@ -357,13 +357,32 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
                 "universe": len(eng.universe.items)}
 
     @app.post("/api/scan/run")
-    async def scan_run(req: Request):
+    async def scan_run(req: Request, full: bool = False):
         eng: Engine = need(req, True)
         try:
-            await eng._scan_step()
+            await eng._scan_step(force_full=full)
         except Exception as e:  # a hiba a felületen jelenjen meg, ne 500-ként
             raise HTTPException(503, f"a szkenner most nem futott le: {e}") from e
         return {"ok": True, "focus": eng.focus}
+
+    @app.get("/api/autonomy")
+    async def autonomy_view(req: Request):
+        eng: Engine = need(req)
+        a = eng.autonomy
+        return {"playbook": eng.playbook.values(), "defaults": eng.playbook.defaults(),
+                "bounds": {k: list(v) for k, v in eng.playbook.bounds().items()}, "notes": eng.playbook.notes(),
+                "history": (eng.store.get("playbook_history", []) or [])[-10:],
+                "ai_watch": a.ai_watch(), "last": a.last, "hours": eng.s.autonomy_hours,
+                "universe": len(eng.universe.items), "listed": sum(1 for i in eng.universe.items.values() if i.get("tier") == "listed"),
+                "last_full_scan": eng.store.get("last_full_scan")}
+
+    @app.post("/api/autonomy/run")
+    async def autonomy_run(req: Request):
+        eng: Engine = need(req, True)
+        res = await eng.autonomy.cycle("kézi kérés")
+        if res is None:
+            raise HTTPException(503, "az önértékelés most nem futott (AI kikapcsolva, keret vagy hiba)")
+        return res
 
     @app.get("/api/search")
     async def search(req: Request, q: str):

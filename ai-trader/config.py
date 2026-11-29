@@ -156,6 +156,9 @@ class Settings:
     asset_classes: list[str]
     focus_size: int
     scan_minutes: int
+    scan_full_hours: int
+    all_listed: bool
+    autonomy_hours: int
     quote: str
     decision_tf: str
     context_tfs: list[str]
@@ -233,6 +236,8 @@ class Settings:
             "asset_classes": self.asset_classes,
             "focus_size": self.focus_size,
             "scan_minutes": self.scan_minutes,
+            "all_listed": self.all_listed,
+            "autonomy_hours": self.autonomy_hours,
             "alpaca": bool(self.alpaca_key),
             "decision_tf": self.decision_tf,
             "context_tfs": self.context_tfs,
@@ -298,6 +303,9 @@ def load_settings() -> Settings:
         asset_classes=classes,
         focus_size=_int("FOCUS_SIZE", 16, 4, 40),
         scan_minutes=_int("SCAN_MINUTES", 60, 0, 1440),
+        scan_full_hours=_int("SCAN_FULL_HOURS", 6, 1, 168),
+        all_listed=_bool("ALL_LISTED", True),
+        autonomy_hours=_int("AUTONOMY_HOURS", 6, 0, 168),
         quote=symbols[0].split("/")[1].split(":")[0],
         decision_tf=decision_tf,
         context_tfs=context_tfs,

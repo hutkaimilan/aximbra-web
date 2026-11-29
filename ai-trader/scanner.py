@@ -119,8 +119,13 @@ def pick_focus(ranked: list[dict], always: list[str], size: int) -> tuple[list[s
     return focus, why
 
 
+CHUNK = 400  # ennyi instrumentumot dolgozunk fel egyszerre (a nyers záróárakat utána eldobjuk: kevés memória)
+
+
 async def run_scan(market, universe, news_by_symbol: dict[str, dict], always: list[str], focus_size: int,
-                   allow_short: bool) -> dict:
+                   allow_short: bool, full: bool = False, min_price: float = 3.0, min_dollar_volume: float = 10e6) -> dict:
+    """full=False: a törzslista (kb. 450) + felfedezettek; full=True: a teljes tőzsdei lista (~10 000) is."""
+    from market import MarketError
     t0 = time.time()
     discovered = []
     try:
@@ -137,30 +142,45 @@ async def run_scan(market, universe, news_by_symbol: dict[str, dict], always: li
                 discovered.append(sym)
             except ValueError:
                 pass
-    symbols = [s for s in universe.items]
-    data = await market.daily(symbols)
-    rows, macro = [], {}
-    for sym in symbols:
-        d = data.get(sym)
-        it = universe.get(sym)
-        if not d or not it:
-            if it and it["source"] in ("szkenner", "hír") and sym not in always:
-                universe.remove(sym)  # nem létező / adat nélküli felfedezett ticker
-            continue
-        m = metrics(d["closes"])
-        if not m:
-            continue
-        if it["kind"] == "index":
-            macro[sym] = {"name": it["name"], "price": round(m["price"], 4), "ret_5d": _r(m["ret_5d"]),
-                          "ret_20d": _r(m["ret_20d"]), "trend": "fel" if m["trend_up"] else "le" if m["trend_down"] else "oldalaz"}
-            continue
-        rows.append({"symbol": sym, "name": it["name"], "kind": it["kind"], "tradable": it["tradable"], **m})
+    symbols = [s for s, it in universe.items.items() if full or it.get("tier") != "listed"]
+    rows, macro, partial = [], {}, None
+    for i in range(0, len(symbols), CHUNK):
+        chunk = symbols[i:i + CHUNK]
+        try:
+            data = await market.daily(chunk)
+        except MarketError as e:
+            partial = f"a szkennelés {i}/{len(symbols)} instrumentumnál megszakadt: {e}"
+            break
+        for sym in chunk:
+            d, it = data.get(sym), universe.get(sym)
+            if not d or not it:
+                if it and it["source"] in ("szkenner", "hír") and sym not in always:
+                    universe.remove(sym)  # nem létező / adat nélküli felfedezett ticker
+                continue
+            m = metrics(d["closes"])
+            if not m:
+                continue
+            if it["kind"] == "index":
+                macro[sym] = {"name": it["name"], "price": round(m["price"], 4), "ret_5d": _r(m["ret_5d"]),
+                              "ret_20d": _r(m["ret_20d"]), "trend": "fel" if m["trend_up"] else "le" if m["trend_down"] else "oldalaz"}
+                continue
+            if sym not in always and (m["price"] < min_price or m["vol20"] < 0.004):
+                continue  # pennystock, ill. pénzpiaci jellegű, alig mozgó papír (a lendület-rangsort torzítaná)
+            rows.append({"symbol": sym, "name": it["name"], "kind": it["kind"], "tradable": it["tradable"],
+                         "tier": it.get("tier", "core"), **m})
     ranked = score(rows, news_by_symbol, allow_short)
+    # likviditás-ellenőrzés a nem törzslistás jelöltekre (a lendület-rangsor egyébként a pennystockokat favorizálná)
+    cand = [r["symbol"] for r in ranked[:80] if r["tier"] != "core" and r["symbol"] not in always][:50]
+    if cand and hasattr(market, "liquidity"):
+        liq = await market.liquidity(cand)
+        illiquid = {c for c in cand if liq.get(c, 0) < min_dollar_volume}
+        ranked = [r for r in ranked if r["symbol"] not in illiquid]
     focus, why = pick_focus(ranked, always, focus_size)
     compact = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items() if k not in ("tradable",)}
                for r in ranked[:60]]
-    return {"ts": time.time(), "seconds": round(time.time() - t0, 1), "scanned": len(rows), "discovered": discovered,
-            "focus": focus, "why": why, "top": compact, "macro": macro}
+    return {"ts": time.time(), "seconds": round(time.time() - t0, 1), "scanned": len(rows), "universe": len(symbols),
+            "full": full, "partial": partial, "discovered": discovered, "focus": focus, "why": why, "top": compact,
+            "macro": macro}
 
 
 def _r(x):

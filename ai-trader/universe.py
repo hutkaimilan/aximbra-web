@@ -113,6 +113,47 @@ INDICES = {  # csak háttér: a piaci hangulat és kockázati rezsim leolvasás�
 CRYPTO_YAHOO = {"BTC-USD": "Bitcoin", "ETH-USD": "Ethereum", "SOL-USD": "Solana", "XRP-USD": "XRP Ripple", "BNB-USD": "BNB",
                 "DOGE-USD": "Dogecoin", "ADA-USD": "Cardano", "AVAX-USD": "Avalanche", "LINK-USD": "Chainlink"}
 
+LISTED_URLS = ("https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
+               "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt")
+_LISTED_SYM = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
+_BAD_NAME = re.compile(r"\b(warrants?|rights?|units?|preferred|subordinated|notes?|debentures?|acquisition corp\w*|blank check)\b", re.I)
+
+
+def parse_listed(nasdaq_txt: str, other_txt: str) -> list[list]:
+    """A hivatalos NASDAQ-listák (nasdaqlisted + otherlisted: NYSE, NYSE American, Arca, BATS) → [ticker, név, etf?].
+    Kiszűri a teszt-, a hiányos pénzügyi állapotú, valamint a warrant/jog/elsőbbségi/egység értékpapírokat."""
+    out: list[list] = []
+    for i, line in enumerate(nasdaq_txt.splitlines()):
+        p = line.split("|")
+        if i == 0 or len(p) < 7 or p[0].startswith("File Creation"):
+            continue
+        sym, name, test, fin, etf = p[0].strip(), p[1].strip(), p[3].strip(), p[4].strip(), p[6].strip()
+        if test != "N" or fin not in ("N", "") or not _LISTED_SYM.match(sym) or _BAD_NAME.search(name):
+            continue
+        out.append([sym.replace(".", "-"), name[:80], etf == "Y"])
+    for i, line in enumerate(other_txt.splitlines()):
+        p = line.split("|")
+        if i == 0 or len(p) < 7 or p[0].startswith("File Creation"):
+            continue
+        sym, name, etf, test = p[0].strip(), p[1].strip(), p[4].strip(), p[6].strip()
+        if test != "N" or not _LISTED_SYM.match(sym) or _BAD_NAME.search(name):
+            continue
+        out.append([sym.replace(".", "-"), name[:80], etf == "Y"])
+    return out
+
+
+async def fetch_listed(client) -> list[list]:
+    texts = []
+    for u in LISTED_URLS:
+        r = await client.get(u, timeout=30)
+        r.raise_for_status()
+        texts.append(r.text)
+    rows = parse_listed(*texts)
+    if len(rows) < 2000:  # a letöltés sérült vagy csonka: ne írjuk felül vele a jó listát
+        raise ValueError(f"gyanúsan rövid tőzsdei lista ({len(rows)})")
+    return rows
+
+
 KINDS = ("stock", "etf", "future", "forex", "crypto", "index")
 YAHOO_RE = re.compile(r"^\^?[A-Z0-9][A-Z0-9.\-=]{0,20}$")       # TSLA, BRK-B, SAP.DE, GC=F, EURUSD=X, ^GSPC
 PAIR_RE = re.compile(r"^[A-Z0-9]{2,15}/[A-Z0-9]{2,10}(:[A-Z0-9]{2,10})?$")  # BTC/USDT
@@ -153,13 +194,26 @@ class Universe:
             if kind != "index" and kind not in asset_classes:
                 continue
             for sym, name in table.items():
-                self.add(sym, name, kind_of(sym) if kind != "etf" else "etf", source="alap")
+                self.add(sym, name, kind_of(sym) if kind != "etf" else "etf", source="alap", tier="core")
         names = {k.split("-")[0]: v for k, v in CRYPTO_YAHOO.items()}
         for s in crypto_symbols:
             base = s.split("/")[0]
-            self.add(s, names.get(base, base), "crypto", source="alap")
+            self.add(s, names.get(base, base), "crypto", source="alap", tier="core")
 
-    def add(self, symbol: str, name: str = "", kind: str | None = None, source: str = "kézi", currency: str = "USD") -> dict:
+    def load_listed(self, rows: list[list], classes: list[str]) -> int:
+        n = 0
+        for sym, name, is_etf in rows:
+            if sym in self.items or normalize(sym) is None:
+                continue
+            kind = "etf" if is_etf else "stock"
+            if kind not in classes:
+                continue
+            self.add(sym, name, kind, source="lista", tier="listed")
+            n += 1
+        return n
+
+    def add(self, symbol: str, name: str = "", kind: str | None = None, source: str = "kézi", currency: str = "USD",
+            tier: str = "core") -> dict:
         sym = normalize(symbol)
         if not sym:
             raise ValueError(f"érvénytelen ticker: {symbol!r}")
@@ -169,7 +223,7 @@ class Universe:
                 cur["name"] = name
             return cur
         item = {"symbol": sym, "name": name or sym, "kind": kind or kind_of(sym), "provider": provider_of(sym),
-                "source": source, "currency": currency}
+                "source": source, "currency": currency, "tier": tier}
         item["tradable"] = item["kind"] != "index"
         self.items[sym] = item
         return item
@@ -190,6 +244,8 @@ class Universe:
         """Hírszűréshez: ticker → keresőszavak (cégnév első szava, $TICKER, (TICKER))."""
         out: dict[str, list[str]] = {}
         for sym, it in self.items.items():
+            if it.get("tier") == "listed":
+                continue  # a 10 000 tagú teljes lista nem kerül a gyors hír-előszűrőbe; a hírértékelő modell nevezi meg a cégeket
             words = []
             base = sym.split("/")[0].split("-")[0].split("=")[0].replace("^", "")
             if len(base) >= 2:

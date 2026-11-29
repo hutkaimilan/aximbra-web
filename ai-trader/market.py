@@ -345,6 +345,24 @@ class YahooMarket:
                         "ts": m.get("regularMarketTime"), "currency": m.get("currency"), "type": m.get("instrumentType")}
         return out
 
+    async def liquidity(self, symbols: list[str]) -> dict[str, float]:
+        """Átlagos napi forgalom dollárban (20 nap): a pennystockok és az illikvid papírok kiszűréséhez."""
+        out: dict[str, float] = {}
+
+        async def one(sym: str):
+            try:
+                data = await self._get(f"/v8/finance/chart/{sym}", {"interval": "1d", "range": "1mo"})
+                res = data["chart"]["result"][0]
+                q = res["indicators"]["quote"][0]
+                dv = [c * v for c, v in zip(q.get("close") or [], q.get("volume") or []) if c and v]
+                if dv:
+                    cur = res["meta"].get("currency") or "USD"
+                    out[sym] = sum(dv[-20:]) / len(dv[-20:]) * (await self.fx(cur))
+            except (MarketError, KeyError, IndexError, TypeError):
+                pass
+        await asyncio.gather(*(one(s) for s in symbols))
+        return out
+
     async def movers(self, count: int = 25) -> list[dict]:
         """A Yahoo előre definiált szűrői: a nap legaktívabb, legnagyobb emelkedő és eső részvényei."""
         out = []
@@ -450,6 +468,9 @@ class MarketRouter:
                 out[s] = {"closes": [r[4] for r in rows], "price": rows[-1][4], "ts": rows[-1][0] / 1000,
                           "currency": "USD", "type": "CRYPTOCURRENCY"}
         return out
+
+    async def liquidity(self, symbols: list[str]) -> dict[str, float]:
+        return await self.yahoo.liquidity([s for s in symbols if "/" not in s])
 
     async def movers(self, count: int = 25) -> list[dict]:
         return await self.yahoo.movers(count)

@@ -47,8 +47,16 @@ class Verdict:
 
 
 class RiskGate:
-    def __init__(self, s: Settings):
+    def __init__(self, s: Settings, overrides=None):
         self.s = s
+        self._overrides = overrides  # függvény: a szabályzat (playbook) effektív értékei; csak a keretben mozoghat
+
+    def v(self, name: str):
+        if self._overrides is not None:
+            vals = self._overrides()
+            if name in vals:
+                return vals[name]
+        return getattr(self.s, name)
 
     # --- állapotszintű őrök ------------------------------------------------------------
     def daily_loss_hit(self, pf: Portfolio) -> bool:
@@ -72,11 +80,11 @@ class RiskGate:
             return Verdict(False, "short nem engedélyezett (ALLOW_SHORT=off)")
         if pf.position(sym):
             return Verdict(False, f"{sym}: már van nyitott pozíció (módosítás: ADJUST/REDUCE)")
-        if len(pf.positions) >= s.max_open_positions:
-            return Verdict(False, f"elérte a nyitott pozíciók számának korlátját ({s.max_open_positions})")
+        if len(pf.positions) >= self.v("max_open_positions"):
+            return Verdict(False, f"elérte a nyitott pozíciók számának korlátját ({self.v("max_open_positions")})")
         conf = _num(p.get("confidence"), 0.0)
-        if source == "ai" and conf < s.min_confidence:
-            return Verdict(False, f"túl alacsony meggyőződés ({conf:.2f} < {s.min_confidence:.2f})")
+        if source == "ai" and conf < self.v("min_confidence"):
+            return Verdict(False, f"túl alacsony meggyőződés ({conf:.2f} < {self.v("min_confidence"):.2f})")
         price = mi.price
         if not price or price <= 0:
             return Verdict(False, "nincs érvényes árfolyam")
@@ -111,13 +119,13 @@ class RiskGate:
             if (side == "long" and tp <= price) or (side == "short" and tp >= price):
                 return Verdict(False, "a célár a rossz oldalon van")
             rr = abs(tp - price) / dist
-            if source == "ai" and rr < s.min_reward_risk:
-                return Verdict(False, f"gyenge nyereség/kockázat arány ({rr:.2f} < {s.min_reward_risk})")
+            if source == "ai" and rr < self.v("min_reward_risk"):
+                return Verdict(False, f"gyenge nyereség/kockázat arány ({rr:.2f} < {self.v("min_reward_risk")})")
         else:
             tp = price + 2.5 * dist if side == "long" else price - 2.5 * dist
             notes.append("alapértelmezett cél: 2,5R")
 
-        risk_usd = pf.equity * s.risk_per_trade
+        risk_usd = pf.equity * self.v("risk_per_trade")
         notional = risk_usd / dist * price
         caps = {
             "pozíciókorlát": pf.equity * s.max_position_pct,

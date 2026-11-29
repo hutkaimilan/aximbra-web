@@ -5,7 +5,9 @@ Ciklusok (mind önállóan felügyelve: egy hiba nem állítja le a többit, vis
 - sentinel  (SENTINEL_SECONDS): árfolyam, stop/cél/követő stop, villámriasztás, vészfék, tőkegörbe
 - news      (NEWS_SECONDS):     RSS-hírek, Claude-értékelés; sürgős nagy hír → azonnali döntés
 - search    (SEARCH_MINUTES):   Claude webes keresés, helyzetkép
-- scan      (SCAN_MINUTES):     a teljes univerzum (részvény, ETF, áru, deviza, kripto) rangsorolása → fókuszlista
+- scan      (SCAN_MINUTES):     az univerzum rangsorolása → fókuszlista; SCAN_FULL_HOURS-ként a teljes tőzsdei lista (~10 000)
+- listings  (naponta):          a hivatalos NASDAQ/NYSE-lista letöltése, az univerzum bővítése
+- autonomy  (AUTONOMY_HOURS):   önértékelés: saját figyelőlista, paraméterhangolás (keretek közt), jegyzetek
 - decision  (eseményre):        a döntéshozó futtatása, összevont kiváltó okokkal, korlátozott gyakorisággal
 - reconcile (élesben, 60 mp):   elveszett válaszú megbízások egyeztetése a tőzsdével
 
@@ -20,6 +22,8 @@ import logging
 import time
 from zoneinfo import ZoneInfo
 
+import httpx
+
 from brain import Brain
 from broker import BrokerError, BrokerUnknown, Fill, NothingToSell
 from config import TIMEFRAME_SECONDS, Settings
@@ -30,10 +34,11 @@ from news import NewsWatcher
 from notify import Notifier
 from risk import ENTRY, MarketInfo, Portfolio, RiskGate, Verdict
 from search import WebResearcher
+from autonomy import Autonomy, Playbook
 from scanner import run_scan
 from sentinel import assess
 from store import Store
-from universe import Universe, normalize
+from universe import Universe, fetch_listed, normalize
 
 log = logging.getLogger("engine")
 
@@ -69,7 +74,13 @@ class Engine:
         self.news = news or NewsWatcher(store, llm, s.feeds, self.universe.keywords, s.model_triage, s.effort_triage)
         self.researcher = researcher or WebResearcher(store, llm, s.model_chat, s.web_search_tool, lambda: self.focus)
         self.brain = brain or Brain(llm, s.model_decision, s.effort_decision)
-        self.risk = RiskGate(s)
+        self.playbook = Playbook(store, s)
+        self.risk = RiskGate(s, overrides=self.playbook.values)
+        self.autonomy = Autonomy(self)
+        self._last_full_scan = float(store.get("last_full_scan", 0) or 0)
+        cache = store.get("listed_cache")
+        if cache and s.all_listed:
+            self.universe.load_listed(cache["rows"], s.asset_classes)
         self.forecaster = make_forecaster("logit", horizon=6)
         self.tz = ZoneInfo(s.tz)
         self.last_scan: dict | None = self.store.get("last_scan")
@@ -112,7 +123,7 @@ class Engine:
         req = self.store.get("claude_focus") or {}
         claude = req.get("symbols", []) if time.time() - req.get("ts", 0) < 6 * 3600 else []
         out: list[str] = []
-        for x in held + self.pinned + self.watch_extra() + claude:
+        for x in held + self.pinned + self.watch_extra() + list(self.autonomy.ai_watch()) + claude:
             if x not in out:
                 out.append(x)
         return out
@@ -122,7 +133,7 @@ class Engine:
         for x in self.always_focus() + list(wanted):
             if x not in new and self.universe.get(x) is not None:
                 new.append(x)
-        limit = self.s.focus_size + 6
+        limit = self.playbook.get("focus_size") + 6
         held = {p["symbol"] for p in self.store.open_positions()}
         new = [x for x in new if x in held][:limit] + [x for x in new if x not in held]
         new = new[:max(limit, len(held))]
@@ -293,6 +304,10 @@ class Engine:
             loops.append(("search", self._search_step, self.s.search_minutes * 60))
         if self.s.scan_minutes > 0 and hasattr(self.market, "daily"):
             loops.append(("scan", self._scan_step, self.s.scan_minutes * 60))
+        if self.s.all_listed and hasattr(self.market, "daily"):
+            loops.append(("listings", self._listings_step, 6 * 3600))
+        if self.s.autonomy_hours > 0:
+            loops.append(("autonomy", self._autonomy_step, self.s.autonomy_hours * 3600))
         if self.broker.is_live:
             loops.append(("reconcile", self._reconcile_step, 60))
         for name, fn, every in loops:
@@ -310,7 +325,9 @@ class Engine:
         if name == "search":
             await asyncio.sleep(90)  # induláskor előbb legyen piaci kép és hír
         if name == "scan":
-            await asyncio.sleep(20)
+            await asyncio.sleep(45)  # előbb töltődjön le a tőzsdei lista
+        if name == "autonomy":
+            await asyncio.sleep(420)  # legyen előbb szkennelés, hír és webes kép
         while True:
             try:
                 await fn()
@@ -540,16 +557,37 @@ class Engine:
             if res["data"].get("risk_level") == "high":
                 self.trigger("web_risk", True, None, "a webes keresés magas kockázatot jelez")
 
-    async def _scan_step(self) -> None:
+    async def _listings_step(self) -> None:
+        cache = self.store.get("listed_cache")
+        if cache and time.time() - cache["ts"] < 20 * 3600:
+            return
+        async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0 (compatible; ai-trader/1.0)"}) as c:
+            rows = await fetch_listed(c)
+        self.store.set("listed_cache", {"ts": time.time(), "rows": rows})
+        n = self.universe.load_listed(rows, self.s.asset_classes)
+        self.store.event("info", "listings", f"tőzsdei lista frissítve: {len(rows)} papír, {n} új az univerzumban "
+                                              f"(összesen {len(self.universe.items)})")
+
+    async def _autonomy_step(self) -> None:
+        await self.autonomy.cycle("ütemezett")
+
+    async def _scan_step(self, force_full: bool = False) -> None:
+        has_listed = any(it.get("tier") == "listed" for it in self.universe.items.values())
+        full = has_listed and (force_full or time.time() - self._last_full_scan >= self.s.scan_full_hours * 3600)
         res = await run_scan(self.market, self.universe, self.news.mentions(12), self.always_focus(),
-                             self.s.focus_size, self.s.allow_short)
+                             self.playbook.get("focus_size"), self.s.allow_short, full=full)
+        if full and not res.get("partial"):
+            self._last_full_scan = time.time()
+            self.store.set("last_full_scan", self._last_full_scan)
         self.last_scan = res
         self.store.set("last_scan", res)
         before = set(self.focus)
         self._set_focus(res["focus"])
         added = [x for x in self.focus if x not in before]
-        self.store.event("info", "scan", f"szkenner: {res['scanned']} instrumentum, {res['seconds']} mp; új a fókuszban: "
-                                         f"{', '.join(added) or '–'}", None, {"discovered": res["discovered"][:20]})
+        self.store.event("info", "scan", f"szkenner{' (teljes lista)' if res.get('full') else ''}: {res['scanned']} instrumentum, "
+                                         f"{res['seconds']} mp; új a fókuszban: {', '.join(added) or '–'}"
+                                         + (f". Figyelem: {res['partial']}" if res.get("partial") else ""),
+                         None, {"discovered": res["discovered"][:20]})
         if added:
             self.trigger("scan", False, None, "új instrumentumok a fókuszban: " + ", ".join(added))
 
@@ -666,9 +704,8 @@ class Engine:
                           "day_pnl_pct": round(pf.equity / pf.day_start_equity - 1, 4) if pf.day_start_equity else 0,
                           "drawdown_from_peak_pct": round(pf.equity / pf.peak_equity - 1, 4) if pf.peak_equity else 0,
                           "positions": positions, "paused": pf.paused, "halted": pf.halted},
-            "limits": {"risk_per_trade": self.s.risk_per_trade, "max_open_positions": self.s.max_open_positions,
-                       "max_position_pct": self.s.max_position_pct, "min_confidence": self.s.min_confidence,
-                       "min_reward_risk": self.s.min_reward_risk, "allow_short": self.s.allow_short,
+            "limits": {**{k: v for k, v in self.playbook.values().items() if k != "focus_size"},
+                       "max_position_pct": self.s.max_position_pct, "allow_short": self.s.allow_short,
                        "fee_rate": self.s.fee_rate},
             "markets": markets,
             "market_scan": {"age_min": int((now - scan["ts"]) / 60) if scan.get("ts") else None,
@@ -678,6 +715,8 @@ class Engine:
             "recent_decisions": recent,
             "closed_trades": closed,
             "lessons": [x["text"] for x in self.store.lessons(15)],
+            "my_strategy_notes": self.playbook.notes(),
+            "my_watchlist": {k: v["why"] for k, v in self.autonomy.ai_watch().items()},
         }
 
     async def run_decision(self, triggers: list[dict]) -> dict:

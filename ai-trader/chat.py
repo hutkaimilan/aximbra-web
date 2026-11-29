@@ -23,6 +23,8 @@ Magyarul válaszolj, tömören és őszintén.
 
 - Ha egy cégről vagy instrumentumról kérdeznek, amit nem ismersz biztosan, a search_instrument eszközzel keresd meg
   a tickerét. Ha nincs a fókuszban, a get_market automatikusan felveszi, és pár perc múlva teljes elemzés lesz róla.
+- Önálló vagy: a saját figyelőlistádat és a paramétereidet magad hangolod (get_playbook, run_self_review), de a vészféket, a
+  veszteséghatárokat és az éles/papír kapcsolót csak a tulajdonos állíthatja; ezt mondd meg, ha kérik.
 - A get_scan a teljes piac szkennerének rangsorát adja (mi mozog, mi tör ki, mi van hírben).
 
 - Tényeket (árak, pozíciók, előrejelzés, hírek) mindig az eszközeidből vegyél; ne becsülj fejből.
@@ -58,6 +60,8 @@ class Chat:
             _tool("search_instrument", "Instrumentum keresése név alapján (pl. 'tesla', 'arany', 'siemens'); tickert ad vissza.",
                   {"query": {"type": "string"}}),
             _tool("get_scan", "A teljes piac szkennerének legutóbbi rangsora és a makrokép (indexek, VIX, hozamok, dollár).", {}),
+            _tool("run_self_review", "Önértékelés most: a bot átnézi a teljesítményét, bővíti a saját figyelőlistáját, hangolja a paramétereit (keretek között), frissíti a jegyzeteit.", {}),
+            _tool("get_playbook", "A bot saját szabályzata: hangolható paraméterek, keretek, jegyzetek, saját figyelőlista.", {}),
             _tool("add_to_watchlist", "Instrumentum felvétele a tartós figyelőlistára (mindig mélyen elemzi).", {"symbol": sym}),
             _tool("get_news", "A nagy hírportálok értékelt hírei az elmúlt órákból (hatás és hangulat szerint).",
                   {"hours": {"type": "integer"}}),
@@ -150,6 +154,12 @@ class Chat:
             sc = e.last_scan or {}
             return {"age_min": int((time.time() - sc["ts"]) / 60) if sc.get("ts") else None, "scanned": sc.get("scanned"),
                     "focus": e.focus, "why": sc.get("why"), "top": (sc.get("top") or [])[:30], "macro": sc.get("macro")}
+        if name == "run_self_review":
+            r = await e.autonomy.cycle("chatből kérve")
+            return r or {"error": "az önértékelés most nem futott (AI keret vagy hiba)"}
+        if name == "get_playbook":
+            return {"values": e.playbook.values(), "bounds": {k: list(v) for k, v in e.playbook.bounds().items()},
+                    "notes": e.playbook.notes(), "my_watchlist": e.autonomy.ai_watch(), "last_review": e.autonomy.last}
         if name == "add_to_watchlist":
             it = await e.add_watch(str(a.get("symbol", "")), "chat")
             return {"added": it}
