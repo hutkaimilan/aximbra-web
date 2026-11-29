@@ -1,0 +1,384 @@
+"""AI Trader — webes alkalmazás (FastAPI) és a 0–24 órás motor indítása.
+
+Indítás: uvicorn app:app --host 0.0.0.0 --port 8080
+Belépés: APP_PASSWORD, vagy ha nincs beállítva, az első induláskor generált jelszó (a naplóban).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import hmac
+import logging
+import os
+import secrets
+import time
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from broker import CcxtBroker, PaperBroker
+from chat import Chat, e_state
+from config import ConfigError, Settings, load_settings
+from engine import Engine
+from llm import LLM
+from market import Market, make_exchange
+from notify import Notifier
+from store import Store
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # a hírletöltés minden kérése ne töltse a naplót
+log = logging.getLogger("app")
+HERE = os.path.dirname(os.path.abspath(__file__))
+COOKIE = "axt_session"
+SESSION_DAYS = 30
+
+
+def build(s: Settings, store: Store | None = None, llm_client=None, market: Market | None = None, broker=None):
+    store = store or Store(s.db_path)
+    tz = ZoneInfo(s.tz)
+
+    def day_start() -> float:
+        return dt.datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+    llm = LLM(store, s.ai_enabled, s.ai_daily_budget_usd, day_start, fallbacks=s.claude_fallbacks, client=llm_client)
+    if market is None:
+        same = s.is_live and s.exchange_sandbox and s.data_exchange == s.exchange
+        market = Market(s.data_exchange, make_exchange(s.data_exchange, sandbox=same))
+    if broker is None:
+        if s.is_live:
+            ex = make_exchange(s.exchange, api_key=s.exchange_api_key, secret=s.exchange_api_secret,
+                               password=s.exchange_password, sandbox=s.exchange_sandbox)
+            broker = CcxtBroker(ex, s.quote, s.fee_rate)
+        else:
+            broker = PaperBroker(store, s.paper_start_equity, s.fee_rate, s.slippage)
+    notifier = Notifier(s.telegram_token, s.telegram_chat_id, s.ntfy_topic)
+    engine = Engine(s, store, market, broker, llm, notifier)
+    chat = Chat(engine, llm, s.model_chat, s.effort_chat, engine.researcher.tool(3))
+    return store, llm, market, broker, engine, chat
+
+
+# ----------------------------------------------------------------------------------- hitelesítés
+class Auth:
+    def __init__(self, store: Store, password: str):
+        self.secret = store.get("session_secret")
+        if not self.secret:
+            self.secret = secrets.token_hex(32)
+            store.set("session_secret", self.secret)
+        if password:
+            self.password = password
+            self.generated = False
+        else:
+            self.password = store.get("generated_password")
+            if not self.password:
+                self.password = secrets.token_urlsafe(12)
+                store.set("generated_password", self.password)
+            self.generated = True
+        self._attempts: dict[str, deque] = defaultdict(deque)
+
+    def check_password(self, given: str) -> bool:
+        return hmac.compare_digest(hashlib.sha256(given.encode()).digest(), hashlib.sha256(self.password.encode()).digest())
+
+    def token(self) -> str:
+        issued = str(int(time.time()))
+        sig = hmac.new(self.secret.encode(), issued.encode(), hashlib.sha256).hexdigest()
+        return f"{issued}.{sig}"
+
+    def valid(self, token: str | None) -> bool:
+        if not token or "." not in token:
+            return False
+        issued, sig = token.split(".", 1)
+        good = hmac.new(self.secret.encode(), issued.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, good):
+            return False
+        try:
+            return time.time() - int(issued) < SESSION_DAYS * 86400
+        except ValueError:
+            return False
+
+    def rate_ok(self, ip: str) -> bool:
+        q = self._attempts[ip]
+        now = time.time()
+        while q and now - q[0] > 600:
+            q.popleft()
+        if len(q) >= 8:
+            return False
+        q.append(now)
+        return True
+
+
+def client_ip(req: Request) -> str:
+    fwd = req.headers.get("x-forwarded-for", "")
+    return fwd.split(",")[0].strip() if fwd else (req.client.host if req.client else "?")
+
+
+# ----------------------------------------------------------------------------------- kérések
+class LoginIn(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class ModeIn(BaseModel):
+    mode: str = Field(pattern="^(auto|approve|manual)$")
+
+
+class OrderIn(BaseModel):
+    symbol: str = Field(min_length=3, max_length=30)
+    side: str = Field(pattern="^(long|short)$")
+    amount_usd: float = Field(gt=0, le=10_000_000)
+    stop_loss: float | None = Field(default=None, gt=0)
+    take_profit: float | None = Field(default=None, gt=0)
+
+
+class CloseIn(BaseModel):
+    fraction: float = Field(default=1.0, gt=0, le=1)
+
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+def create_app(settings: Settings | None = None, components=None) -> FastAPI:
+    state: dict = {}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            s = settings or load_settings()
+        except ConfigError as e:
+            log.error("HIBÁS BEÁLLÍTÁS: %s", e)
+            state["config_error"] = str(e)
+            yield
+            return
+        store, llm, market, broker, engine, chat = components or build(s)
+        auth = Auth(store, s.app_password)
+        state.update(s=s, store=store, llm=llm, market=market, broker=broker, engine=engine, chat=chat, auth=auth)
+        if auth.generated:
+            log.warning("Belépési jelszó (APP_PASSWORD nincs beállítva): %s", auth.password)
+        try:
+            await engine.start()
+        except Exception as e:  # pl. elutasított tőzsdei kulcs: a felület mutassa, ne omoljon össze
+            log.exception("a motor nem indult")
+            state["start_error"] = str(e)
+            store.event("critical", "start", f"a motor nem indult: {e}")
+        try:
+            yield
+        finally:
+            await engine.stop()
+            await market.close()
+            await broker.aclose()
+
+    app = FastAPI(title="AI Trader", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+
+    def need(req: Request, mutating: bool = False):
+        if "config_error" in state:
+            raise HTTPException(503, f"hibás beállítás: {state['config_error']}")
+        if not state["auth"].valid(req.cookies.get(COOKIE)):
+            raise HTTPException(401, "belépés szükséges")
+        if mutating and req.headers.get("x-requested-with") != "axt":
+            raise HTTPException(403, "hiányzó kérésfejléc")  # CSRF elleni védelem
+        return state["engine"]
+
+    @app.get("/health")
+    async def health():
+        if "config_error" in state:
+            return JSONResponse({"ok": False, "error": state["config_error"]}, status_code=500)
+        eng: Engine = state["engine"]
+        return {"ok": True, "engine": eng.health(), "start_error": state.get("start_error")}
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index():
+        if "config_error" in state:
+            return HTMLResponse(f"<h1>AI Trader: hibás beállítás</h1><p>{_esc(state['config_error'])}</p>", status_code=500)
+        return FileResponse(os.path.join(HERE, "static", "index.html"))
+
+    @app.get("/manifest.json")
+    async def manifest():
+        return FileResponse(os.path.join(HERE, "static", "manifest.json"), media_type="application/manifest+json")
+
+    @app.get("/sw.js")
+    async def sw():
+        return FileResponse(os.path.join(HERE, "static", "sw.js"), media_type="application/javascript")
+
+    @app.post("/api/login")
+    async def login(body: LoginIn, req: Request):
+        if "config_error" in state:
+            raise HTTPException(503, state["config_error"])
+        auth: Auth = state["auth"]
+        if not auth.rate_ok(client_ip(req)):
+            raise HTTPException(429, "túl sok próbálkozás, várj 10 percet")
+        if not auth.check_password(body.password):
+            raise HTTPException(401, "hibás jelszó")
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie(COOKIE, auth.token(), max_age=SESSION_DAYS * 86400, httponly=True, secure=True, samesite="strict")
+        return resp
+
+    @app.post("/api/logout")
+    async def logout():
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(COOKIE)
+        return resp
+
+    @app.get("/api/state")
+    async def api_state(req: Request):
+        eng: Engine = need(req)
+        base = await e_state(eng)
+        markets = {}
+        for sym in eng.symbols:
+            a = eng.analysis.get(sym) or {}
+            tf = a.get("tf") or {}
+            fc = (a.get("forecast") or {}).get("targets", {})
+            markets[sym] = {"price": eng.price(sym), "change_24h": (eng.prices.get(sym) or {}).get("change_24h"),
+                            "trend": tf.get("trend"), "rsi": tf.get("rsi"), "atr_pct": tf.get("atr_pct"),
+                            "forecast": {k: {"p": v.get("p"), "base": v.get("base_rate"), "q": v.get("quality"),
+                                             "auc": v.get("oos_auc")} for k, v in fc.items()},
+                            "sentinel": eng.sentinel_state.get(sym)}
+        eq = eng.store.equity_series(time.time() - 30 * 86400)
+        closed = eng.store.closed_positions(200)
+        wins = [c for c in closed if (c["pnl"] or 0) > 0]
+        start_eq = eng.store.get("paper_start_equity") if not eng.broker.is_live else None
+        return {**base, "settings": eng.s.public_summary(), "markets": markets, "health": eng.health(),
+                "start_error": state.get("start_error"),
+                "equity_curve": [[int(x["ts"]), round(x["equity"], 2)] for x in eq[-2000:]],
+                "stats": {"closed_trades": len(closed), "win_rate": round(len(wins) / len(closed), 3) if closed else None,
+                          "realized_pnl": round(sum(c["pnl"] or 0 for c in closed), 2), "start_equity": start_eq},
+                "proposals": eng.store.proposals(None, 30), "feeds": eng.news.health_report(),
+                "last_decision": _decision_view(eng.store.last_decision(), eng.store)}
+
+    @app.get("/api/candles")
+    async def candles(req: Request, symbol: str, tf: str | None = None):
+        eng: Engine = need(req)
+        tf = tf or eng.s.decision_tf
+        rows = eng.candles.get((symbol, tf))
+        if rows is None:
+            raise HTTPException(404, "nincs adat ehhez a piachoz/idősíkhoz")
+        positions = [p for p in eng.store.open_positions() if p["symbol"] == symbol]
+        recent = [p for p in eng.store.closed_positions(50) if p["symbol"] == symbol]
+        return {"symbol": symbol, "tf": tf, "candles": rows[-400:], "analysis": eng.analysis.get(symbol),
+                "open": positions, "closed": recent[:20], "price": eng.prices.get(symbol)}
+
+    @app.get("/api/decisions")
+    async def decisions(req: Request, limit: int = 20):
+        eng: Engine = need(req)
+        return [_decision_view(d, eng.store) for d in eng.store.decisions(max(1, min(limit, 100)))]
+
+    @app.get("/api/news")
+    async def news(req: Request, hours: int = 24):
+        eng: Engine = need(req)
+        items = eng.store.recent_news(time.time() - max(1, min(hours, 168)) * 3600, 200)
+        return {"news": items, "search": eng.store.digests("search", 5), "feeds": eng.news.health_report()}
+
+    @app.get("/api/events")
+    async def events(req: Request, after: int = 0):
+        eng: Engine = need(req)
+        return eng.store.events(after=max(0, after), limit=200)
+
+    @app.get("/api/positions")
+    async def positions(req: Request):
+        eng: Engine = need(req)
+        return {"open": eng.store.open_positions(), "closed": eng.store.closed_positions(100)}
+
+    @app.post("/api/mode")
+    async def mode(body: ModeIn, req: Request):
+        eng: Engine = need(req, True)
+        eng.set_mode(body.mode, "felület")
+        return {"mode": eng.mode}
+
+    @app.post("/api/pause")
+    async def pause(req: Request):
+        eng: Engine = need(req, True)
+        eng.set_paused(True, "felület")
+        return {"paused": True}
+
+    @app.post("/api/resume")
+    async def resume(req: Request):
+        eng: Engine = need(req, True)
+        eng.set_paused(False, "felület")
+        return {"paused": False}
+
+    @app.post("/api/kill/reset")
+    async def kill_reset(req: Request):
+        eng: Engine = need(req, True)
+        eng.reset_kill_switch("felület")
+        return {"halted": False}
+
+    @app.post("/api/analyze")
+    async def analyze_now(req: Request):
+        eng: Engine = need(req, True)
+        eng.trigger("manual", True, None, "a felületről kérve")
+        return {"queued": True}
+
+    @app.post("/api/search")
+    async def search_now(req: Request):
+        eng: Engine = need(req, True)
+        res = await eng.researcher.run(hours=6, purpose="chat")
+        if res is None:
+            raise HTTPException(503, "a webes keresés most nem érhető el (AI kikapcsolva, keret vagy hiba)")
+        return res
+
+    @app.post("/api/proposals/{pid}/approve")
+    async def approve(pid: int, req: Request):
+        eng: Engine = need(req, True)
+        return await eng.approve(pid, "felület")
+
+    @app.post("/api/proposals/{pid}/reject")
+    async def reject(pid: int, req: Request):
+        eng: Engine = need(req, True)
+        return {"ok": eng.reject(pid, "felület")}
+
+    @app.post("/api/order")
+    async def order(body: OrderIn, req: Request):
+        eng: Engine = need(req, True)
+        if body.symbol not in eng.symbols:
+            raise HTTPException(400, "ismeretlen piac")
+        p = {"symbol": body.symbol, "action": "OPEN_LONG" if body.side == "long" else "OPEN_SHORT",
+             "amount_usd": body.amount_usd, "stop_loss": body.stop_loss, "take_profit": body.take_profit,
+             "thesis": "kézi megbízás a felületről", "confidence": 1.0}
+        return await eng.submit(p, "manual")
+
+    @app.post("/api/positions/{pos_id}/close")
+    async def close(pos_id: int, body: CloseIn, req: Request):
+        eng: Engine = need(req, True)
+        pos = eng.store.position(pos_id)
+        if not pos or pos["status"] != "open":
+            raise HTTPException(404, "nincs ilyen nyitott pozíció")
+        p = {"symbol": pos["symbol"], "action": "CLOSE" if body.fraction >= 0.999 else "REDUCE",
+             "reduce_pct": body.fraction, "thesis": "kézi zárás a felületről"}
+        return await eng.submit(p, "manual")
+
+    @app.get("/api/chat")
+    async def chat_history(req: Request):
+        eng: Engine = need(req)
+        return eng.store.chat_history(60)
+
+    @app.post("/api/chat")
+    async def chat(body: ChatIn, req: Request):
+        need(req, True)
+        try:
+            return await state["chat"].reply(body.message)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    return app
+
+
+def _decision_view(d: dict | None, store: Store) -> dict | None:
+    if not d:
+        return None
+    raw = d.get("raw") or {}
+    outcomes = {p["symbol"]: {"status": p["status"], "reason": p["reason"], "proposal_id": p["id"]}
+                for p in store.proposals_for_decision(d["id"])}
+    return {"id": d["id"], "ts": d["ts"], "source": d["source"], "model": d["model"], "market_view": d["market_view"],
+            "risk_regime": raw.get("risk_regime"), "decisions": raw.get("decisions", []), "triggers": d.get("triggers"),
+            "cost_usd": round(d.get("cost_usd") or 0, 4), "lessons": raw.get("lessons", []), "outcomes": outcomes}
+
+
+def _esc(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+app = create_app()

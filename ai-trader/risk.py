@@ -1,0 +1,194 @@
+"""Kockázati kapu: minden megbízás itt megy át, mielőtt a tőzsdére kerül.
+
+A szabályok kódban vannak, a nyelvi modell nem írhatja felül őket. A modell javasol (irány,
+stop, cél, meggyőződés); a méretet, a limiteket és a stop érvényességét ez a modul dönti el.
+Elv: kockázatot csökkenteni mindig szabad, növelni csak a szabályokon belül.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+from config import TIMEFRAME_SECONDS, Settings
+
+ENTRY = {"OPEN_LONG", "OPEN_SHORT"}
+MIN_NOTIONAL_DEFAULT = 10.0
+
+
+@dataclass
+class Portfolio:
+    equity: float
+    cash: float
+    exposure: float                      # nyitott pozíciók névértéke
+    positions: list[dict]
+    day_start_equity: float
+    peak_equity: float
+    halted: bool = False
+    paused: bool = False
+
+    def position(self, symbol: str) -> dict | None:
+        return next((p for p in self.positions if p["symbol"] == symbol), None)
+
+
+@dataclass
+class MarketInfo:
+    price: float
+    price_ts: float
+    atr: float | None
+    min_notional: float = MIN_NOTIONAL_DEFAULT
+
+
+@dataclass
+class Verdict:
+    ok: bool
+    reason: str = ""
+    order: dict = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+
+class RiskGate:
+    def __init__(self, s: Settings):
+        self.s = s
+
+    # --- állapotszintű őrök ------------------------------------------------------------
+    def daily_loss_hit(self, pf: Portfolio) -> bool:
+        return pf.day_start_equity > 0 and pf.equity / pf.day_start_equity - 1 <= -self.s.daily_loss_limit
+
+    def kill_switch_hit(self, pf: Portfolio) -> bool:
+        return pf.peak_equity > 0 and pf.equity / pf.peak_equity - 1 <= -self.s.kill_drawdown
+
+    # --- belépés ---------------------------------------------------------------------------
+    def check_entry(self, p: dict, pf: Portfolio, mi: MarketInfo, source: str,
+                    last_loss_close_ts: float | None = None, now: float | None = None) -> Verdict:
+        now = now or time.time()
+        s = self.s
+        sym, action = p.get("symbol"), p.get("action")
+        side = "long" if action == "OPEN_LONG" else "short"
+        if pf.halted:
+            return Verdict(False, "a vészfék (max. visszaesés) aktív: új pozíció nem nyitható")
+        if pf.paused:
+            return Verdict(False, "a kereskedés szüneteltetve")
+        if sym not in s.symbols:
+            return Verdict(False, f"{sym} nincs a figyelt piacok között")
+        if side == "short" and not s.allow_short:
+            return Verdict(False, "short nem engedélyezett (ALLOW_SHORT=off)")
+        if pf.position(sym):
+            return Verdict(False, f"{sym}: már van nyitott pozíció (módosítás: ADJUST/REDUCE)")
+        if len(pf.positions) >= s.max_open_positions:
+            return Verdict(False, f"elérte a nyitott pozíciók számának korlátját ({s.max_open_positions})")
+        conf = _num(p.get("confidence"), 0.0)
+        if source == "ai" and conf < s.min_confidence:
+            return Verdict(False, f"túl alacsony meggyőződés ({conf:.2f} < {s.min_confidence:.2f})")
+        price = mi.price
+        if not price or price <= 0:
+            return Verdict(False, "nincs érvényes árfolyam")
+        if now - mi.price_ts > 120:
+            return Verdict(False, f"elavult árfolyam ({int(now - mi.price_ts)} mp)")
+        if self.daily_loss_hit(pf):
+            return Verdict(False, f"elérte a napi veszteségkorlátot ({s.daily_loss_limit:.0%}); ma nincs új nyitás")
+        if source == "ai" and last_loss_close_ts and s.loss_cooldown_bars > 0:
+            cool = s.loss_cooldown_bars * TIMEFRAME_SECONDS[s.decision_tf]
+            if now - last_loss_close_ts < cool:
+                return Verdict(False, f"{sym}: veszteséges zárás után várakozás ({s.loss_cooldown_bars} gyertya)")
+
+        notes: list[str] = []
+        atr = mi.atr if mi.atr and mi.atr > 0 else price * 0.02
+        stop = _num(p.get("stop_loss"), None)
+        if stop is None:
+            if source == "ai":
+                return Verdict(False, "a javaslatból hiányzik a stop-loss")
+            stop = price - 2 * atr if side == "long" else price + 2 * atr
+            notes.append("alapértelmezett stop: 2×ATR")
+        if (side == "long" and stop >= price) or (side == "short" and stop <= price):
+            return Verdict(False, "a stop a rossz oldalon van")
+        dist = abs(price - stop)
+        lo, hi = 0.5 * atr, min(5 * atr, 0.25 * price)
+        if dist < lo or dist > hi:
+            dist = min(max(dist, lo), hi)
+            stop = price - dist if side == "long" else price + dist
+            notes.append(f"stop igazítva az ATR-sávba ({stop:.6g})")
+
+        tp = _num(p.get("take_profit"), None)
+        if tp is not None:
+            if (side == "long" and tp <= price) or (side == "short" and tp >= price):
+                return Verdict(False, "a célár a rossz oldalon van")
+            rr = abs(tp - price) / dist
+            if source == "ai" and rr < s.min_reward_risk:
+                return Verdict(False, f"gyenge nyereség/kockázat arány ({rr:.2f} < {s.min_reward_risk})")
+        else:
+            tp = price + 2.5 * dist if side == "long" else price - 2.5 * dist
+            notes.append("alapértelmezett cél: 2,5R")
+
+        risk_usd = pf.equity * s.risk_per_trade
+        notional = risk_usd / dist * price
+        caps = {
+            "pozíciókorlát": pf.equity * s.max_position_pct,
+            "teljes kitettség": pf.equity * s.max_exposure_pct - pf.exposure,
+            "szabad készpénz": pf.cash / (1 + s.fee_rate + s.slippage),
+            "megbízáskorlát": s.max_order_usd,
+        }
+        size_pct = _num(p.get("size_pct"), None)
+        if size_pct is not None and 0 < size_pct <= 1:
+            caps["javasolt méret"] = pf.equity * size_pct
+        manual_usd = _num(p.get("amount_usd"), None)
+        if manual_usd is not None and manual_usd > 0:
+            caps["kért összeg"] = manual_usd
+            notional = manual_usd  # kézi megbízásnál a kért összegből indulunk, a korlátok ugyanúgy érvényesek
+        binding = min(caps, key=caps.get)
+        if caps[binding] < notional:
+            notional = caps[binding]
+            notes.append(f"méret korlátozva: {binding}")
+        if notional < mi.min_notional:
+            return Verdict(False, f"a megengedett méret ({notional:.2f}) a tőzsdei minimum ({mi.min_notional}) alatt")
+        qty = notional / price
+        return Verdict(True, "", {
+            "symbol": sym, "side": side, "qty": qty, "notional": notional, "price": price,
+            "stop": stop, "take_profit": tp, "risk_usd": qty * dist,
+        }, notes)
+
+    # --- zárás, csökkentés, módosítás (kockázatcsökkentés: mindig engedélyezett) ------------
+    def check_exit(self, p: dict, pf: Portfolio) -> Verdict:
+        pos = pf.position(p.get("symbol"))
+        if not pos:
+            return Verdict(False, f"{p.get('symbol')}: nincs nyitott pozíció")
+        frac = 1.0
+        if p.get("action") == "REDUCE":
+            frac = _num(p.get("reduce_pct"), 0.5)
+            if not 0 < frac <= 1:
+                return Verdict(False, "a csökkentés aránya 0 és 1 közötti legyen")
+        return Verdict(True, "", {"position_id": pos["id"], "fraction": frac})
+
+    def check_adjust(self, p: dict, pf: Portfolio, mi: MarketInfo) -> Verdict:
+        pos = pf.position(p.get("symbol"))
+        if not pos:
+            return Verdict(False, f"{p.get('symbol')}: nincs nyitott pozíció")
+        changes: dict = {}
+        notes: list[str] = []
+        long = pos["side"] == "long"
+        stop = _num(p.get("stop_loss"), None)
+        if stop is not None:
+            tighter = (stop > (pos["stop"] or 0)) if long else (stop < (pos["stop"] or float("inf")))
+            valid_side = stop < mi.price * 0.999 if long else stop > mi.price * 1.001
+            if tighter and valid_side:
+                changes["stop"] = stop
+            elif not tighter:
+                notes.append("a stop csak szigorítható, lazítani nem engedem")
+            else:
+                notes.append("a kért stop az aktuális ár túloldalán lenne: helyette zárás javasolt")
+        tp = _num(p.get("take_profit"), None)
+        if tp is not None:
+            if (long and tp > mi.price) or (not long and tp < mi.price):
+                changes["take_profit"] = tp
+            else:
+                notes.append("a célár az aktuális ár rossz oldalán van")
+        if not changes:
+            return Verdict(False, "; ".join(notes) or "nincs érvényes módosítás", notes=notes)
+        return Verdict(True, "", {"position_id": pos["id"], **changes}, notes)
+
+
+def _num(v, default):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return f if f == f and f not in (float("inf"), float("-inf")) else default

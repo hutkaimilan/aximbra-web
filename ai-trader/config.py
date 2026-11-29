@@ -1,0 +1,317 @@
+"""Beállítások környezeti változókból, induláskori ellenőrzéssel.
+
+Minden kockázati határ itt van, és kódban érvényesül: a nyelvi modell nem írhatja felül.
+Hibás vagy veszélyes érték esetén a szolgáltatás el sem indul (ConfigError).
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+LIVE_CONFIRM_PHRASE = "I_UNDERSTAND_REAL_MONEY"
+
+DEFAULT_FEEDS = [
+    # A világ legnagyobb hír- és pénzügyi portáljai (RSS). Bármelyik kieshet: a hibát a
+    # felület forrásonként mutatja, és a többi forrás tovább dolgozik.
+    ("Bloomberg Markets", "https://feeds.bloomberg.com/markets/news.rss"),
+    ("Bloomberg Economics", "https://feeds.bloomberg.com/economics/news.rss"),
+    ("Financial Times", "https://www.ft.com/markets?format=rss"),
+    ("Wall Street Journal", "https://feeds.a.dj.com/rss/RSSMarketsMain.xml"),
+    ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
+    ("CNBC", "https://www.cnbc.com/id/100003114/device/rss/rss.html"),
+    ("New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml"),
+    ("BBC Business", "https://feeds.bbci.co.uk/news/business/rss.xml"),
+    ("The Guardian", "https://www.theguardian.com/uk/business/rss"),
+    ("The Economist", "https://www.economist.com/finance-and-economics/rss.xml"),
+    ("Reuters (Google News)", "https://news.google.com/rss/search?q=site:reuters.com+markets+when:1d&hl=en-US&gl=US&ceid=US:en"),
+    ("AP (Google News)", "https://news.google.com/rss/search?q=site:apnews.com+economy+when:1d&hl=en-US&gl=US&ceid=US:en"),
+    ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"),
+    ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
+    ("Investing.com", "https://www.investing.com/rss/news_25.rss"),
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+    ("Cointelegraph", "https://cointelegraph.com/rss"),
+    ("The Block", "https://www.theblock.co/rss.xml"),
+    ("Decrypt", "https://decrypt.co/feed"),
+]
+
+TIMEFRAME_SECONDS = {
+    "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
+    "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "12h": 43200, "1d": 86400,
+}
+
+
+class ConfigError(Exception):
+    pass
+
+
+def _str(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or "").strip() or default
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = _str(name)
+    if not raw:
+        return default
+    low = raw.lower()
+    if low in ("1", "true", "yes", "on", "igen"):
+        return True
+    if low in ("0", "false", "no", "off", "nem"):
+        return False
+    raise ConfigError(f"{name}={raw!r}: igen/nem (true/false) értéket várok")
+
+
+def _num(name: str, default: float, lo: float, hi: float) -> float:
+    raw = _str(name)
+    if not raw:
+        return default
+    try:
+        v = float(raw.replace(",", "."))
+    except ValueError as e:
+        raise ConfigError(f"{name}={raw!r}: számot várok") from e
+    if not (lo <= v <= hi):
+        raise ConfigError(f"{name}={raw}: a megengedett tartomány {lo}..{hi}")
+    return v
+
+
+def _int(name: str, default: int, lo: int, hi: int) -> int:
+    v = _num(name, default, lo, hi)
+    if v != int(v):
+        raise ConfigError(f"{name}: egész számot várok")
+    return int(v)
+
+
+def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
+    v = _str(name, default).lower()
+    if v not in allowed:
+        raise ConfigError(f"{name}={v!r}: lehetséges értékek: {', '.join(allowed)}")
+    return v
+
+
+def _symbols(raw: str) -> list[str]:
+    out: list[str] = []
+    for part in raw.split(","):
+        s = part.strip().upper()
+        if not s:
+            continue
+        if "/" not in s:
+            raise ConfigError(f"SYMBOLS: {s!r} formátuma BÁZIS/KVÓTA legyen, pl. BTC/USDT")
+        base, quote = s.split("/", 1)
+        if not base.isalnum() or not quote.replace(":", "").isalnum():
+            raise ConfigError(f"SYMBOLS: érvénytelen piac {s!r}")
+        if s not in out:
+            out.append(s)
+    if not out:
+        raise ConfigError("SYMBOLS: legalább egy piac kell")
+    if len(out) > 20:
+        raise ConfigError("SYMBOLS: legfeljebb 20 piac (költség és kéréskorlát miatt)")
+    quotes = {s.split("/")[1] for s in out}
+    if len(quotes) != 1:
+        raise ConfigError("SYMBOLS: minden piac ugyanabban a kvótában legyen (pl. mind USDT)")
+    return out
+
+
+def _feeds(raw: str) -> list[tuple[str, str]]:
+    if not raw:
+        return list(DEFAULT_FEEDS)
+    out = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "|" not in item:
+            raise ConfigError("NEWS_FEEDS: elemenként 'Név|https://...' formátum kell")
+        name, url = item.split("|", 1)
+        if not url.startswith("https://"):
+            raise ConfigError(f"NEWS_FEEDS: csak https forrás engedélyezett ({name})")
+        out.append((name.strip(), url.strip()))
+    return out
+
+
+@dataclass(frozen=True)
+class Settings:
+    # működés
+    trading_mode: str                 # paper | live
+    control_mode: str                 # auto | approve | manual (indulási érték; a felületen váltható)
+    exchange: str                     # ccxt azonosító: binance, kraken, ...
+    data_exchange: str
+    exchange_sandbox: bool
+    symbols: list[str]
+    quote: str
+    decision_tf: str
+    context_tfs: list[str]
+    allow_short: bool
+    # kockázat (kódban érvényesül)
+    paper_start_equity: float
+    risk_per_trade: float
+    max_position_pct: float
+    max_open_positions: int
+    max_exposure_pct: float
+    daily_loss_limit: float
+    kill_drawdown: float
+    min_confidence: float
+    max_order_usd: float
+    min_reward_risk: float
+    fee_rate: float
+    slippage: float
+    trail_atr: float
+    emergency_exit: bool
+    loss_cooldown_bars: int
+    # AI
+    ai_enabled: bool
+    model_decision: str
+    model_triage: str
+    model_chat: str
+    effort_decision: str
+    effort_triage: str
+    effort_chat: str
+    ai_daily_budget_usd: float
+    claude_fallbacks: bool
+    web_search_tool: str
+    # ütemezés
+    sentinel_seconds: int
+    market_seconds: int
+    news_seconds: int
+    search_minutes: int
+    decision_min_gap_minutes: int
+    decision_max_per_hour: int
+    decision_heartbeat_minutes: int
+    proposal_ttl_minutes: int
+    # villámriasztó
+    crash_z: float
+    crash_drop_pct: float
+    pump_z: float
+    # egyéb
+    feeds: list[tuple[str, str]] = field(default_factory=list)
+    db_path: str = "/data/ai_trader.db"
+    tz: str = "Europe/Budapest"
+    loops: bool = True
+    app_password: str = ""
+    telegram_token: str = ""
+    telegram_chat_id: str = ""
+    ntfy_topic: str = ""
+    exchange_api_key: str = ""
+    exchange_api_secret: str = ""
+    exchange_password: str = ""
+
+    @property
+    def is_live(self) -> bool:
+        return self.trading_mode == "live"
+
+    def public_summary(self) -> dict:
+        """A felületnek mutatható beállítások (titkok nélkül)."""
+        return {
+            "trading_mode": self.trading_mode,
+            "exchange": self.exchange,
+            "data_exchange": self.data_exchange,
+            "sandbox": self.exchange_sandbox,
+            "symbols": self.symbols,
+            "decision_tf": self.decision_tf,
+            "context_tfs": self.context_tfs,
+            "allow_short": self.allow_short,
+            "risk_per_trade": self.risk_per_trade,
+            "max_position_pct": self.max_position_pct,
+            "max_open_positions": self.max_open_positions,
+            "max_exposure_pct": self.max_exposure_pct,
+            "daily_loss_limit": self.daily_loss_limit,
+            "kill_drawdown": self.kill_drawdown,
+            "min_confidence": self.min_confidence,
+            "max_order_usd": self.max_order_usd,
+            "ai_enabled": self.ai_enabled,
+            "models": {"decision": self.model_decision, "triage": self.model_triage, "chat": self.model_chat},
+            "ai_daily_budget_usd": self.ai_daily_budget_usd,
+            "feeds": [n for n, _ in self.feeds],
+        }
+
+
+def load_settings() -> Settings:
+    trading_mode = _choice("TRADING_MODE", "paper", ("paper", "live"))
+    exchange = _str("EXCHANGE", "binance").lower()
+    if not exchange.replace("_", "").isalnum():
+        raise ConfigError("EXCHANGE: érvénytelen tőzsdeazonosító")
+    data_exchange = _str("DATA_EXCHANGE", exchange).lower()
+    symbols = _symbols(_str("SYMBOLS", "BTC/USDT,ETH/USDT,SOL/USDT,BNB/USDT,XRP/USDT"))
+
+    decision_tf = _str("DECISION_TIMEFRAME", "1h")
+    if decision_tf not in TIMEFRAME_SECONDS:
+        raise ConfigError(f"DECISION_TIMEFRAME: lehetséges értékek: {', '.join(TIMEFRAME_SECONDS)}")
+    context_tfs = [t.strip() for t in _str("CONTEXT_TIMEFRAMES", "15m,4h,1d").split(",") if t.strip()]
+    for t in context_tfs:
+        if t not in TIMEFRAME_SECONDS:
+            raise ConfigError(f"CONTEXT_TIMEFRAMES: ismeretlen idősík {t!r}")
+    context_tfs = [t for t in context_tfs if t != decision_tf]
+
+    api_key = _str("EXCHANGE_API_KEY")
+    api_secret = _str("EXCHANGE_API_SECRET")
+    if trading_mode == "live":
+        if _str("LIVE_TRADING_CONFIRM") != LIVE_CONFIRM_PHRASE:
+            raise ConfigError(
+                f"Éles kereskedéshez a LIVE_TRADING_CONFIRM változó értéke pontosan "
+                f"{LIVE_CONFIRM_PHRASE} legyen. Addig a bot nem indul élesben."
+            )
+        if not api_key or not api_secret:
+            raise ConfigError("Éles módhoz EXCHANGE_API_KEY és EXCHANGE_API_SECRET kell")
+
+    s = Settings(
+        trading_mode=trading_mode,
+        control_mode=_choice("CONTROL_MODE", "auto", ("auto", "approve", "manual")),
+        exchange=exchange,
+        data_exchange=data_exchange,
+        exchange_sandbox=_bool("EXCHANGE_SANDBOX", False),
+        symbols=symbols,
+        quote=symbols[0].split("/")[1].split(":")[0],
+        decision_tf=decision_tf,
+        context_tfs=context_tfs,
+        allow_short=_bool("ALLOW_SHORT", False),
+        paper_start_equity=_num("PAPER_START_EQUITY", 10_000, 100, 100_000_000),
+        risk_per_trade=_num("RISK_PER_TRADE", 0.01, 0.001, 0.05),
+        max_position_pct=_num("MAX_POSITION_PCT", 0.25, 0.01, 1.0),
+        max_open_positions=_int("MAX_OPEN_POSITIONS", 3, 1, 20),
+        max_exposure_pct=_num("MAX_EXPOSURE_PCT", 0.8, 0.05, 1.0),
+        daily_loss_limit=_num("DAILY_LOSS_LIMIT", 0.03, 0.005, 0.2),
+        kill_drawdown=_num("KILL_DRAWDOWN", 0.15, 0.02, 0.5),
+        min_confidence=_num("MIN_CONFIDENCE", 0.6, 0.5, 0.95),
+        max_order_usd=_num("MAX_ORDER_USD", 1_000 if trading_mode == "live" else 1_000_000, 5, 10_000_000),
+        min_reward_risk=_num("MIN_REWARD_RISK", 1.3, 0.5, 10),
+        fee_rate=_num("FEE_RATE", 0.001, 0, 0.01),
+        slippage=_num("SLIPPAGE_RATE", 0.0005, 0, 0.02),
+        trail_atr=_num("TRAIL_ATR", 2.5, 0.5, 10),
+        emergency_exit=_bool("EMERGENCY_EXIT", True),
+        loss_cooldown_bars=_int("LOSS_COOLDOWN_BARS", 2, 0, 100),
+        ai_enabled=_bool("AI_ENABLED", True),
+        model_decision=_str("CLAUDE_MODEL", "claude-opus-5-5"),
+        model_triage=_str("CLAUDE_TRIAGE_MODEL", _str("CLAUDE_MODEL", "claude-opus-5-5")),
+        model_chat=_str("CLAUDE_CHAT_MODEL", _str("CLAUDE_MODEL", "claude-opus-5-5")),
+        effort_decision=_choice("CLAUDE_DECISION_EFFORT", "medium", ("low", "medium", "high", "xhigh", "max")),
+        effort_triage=_choice("CLAUDE_TRIAGE_EFFORT", "low", ("low", "medium", "high")),
+        effort_chat=_choice("CLAUDE_CHAT_EFFORT", "medium", ("low", "medium", "high", "xhigh")),
+        ai_daily_budget_usd=_num("AI_DAILY_BUDGET_USD", 8, 0, 1000),
+        claude_fallbacks=_bool("CLAUDE_FALLBACKS", True),
+        web_search_tool=_str("CLAUDE_WEB_SEARCH_TOOL", "web_search_20260209"),
+        sentinel_seconds=_int("SENTINEL_SECONDS", 20, 5, 600),
+        market_seconds=_int("MARKET_SECONDS", 60, 10, 3600),
+        news_seconds=_int("NEWS_SECONDS", 180, 30, 3600),
+        search_minutes=_int("SEARCH_MINUTES", 60, 0, 1440),
+        decision_min_gap_minutes=_int("DECISION_MIN_GAP_MINUTES", 10, 1, 1440),
+        decision_max_per_hour=_int("DECISION_MAX_PER_HOUR", 4, 1, 60),
+        decision_heartbeat_minutes=_int("DECISION_HEARTBEAT_MINUTES", 60, 5, 1440),
+        proposal_ttl_minutes=_int("PROPOSAL_TTL_MINUTES", 30, 1, 1440),
+        crash_z=_num("CRASH_Z", 3.5, 1.5, 20),
+        crash_drop_pct=_num("CRASH_DROP_PCT", 0.03, 0.005, 0.5),
+        pump_z=_num("PUMP_Z", 3.5, 1.5, 20),
+        feeds=_feeds(_str("NEWS_FEEDS")),
+        db_path=_str("DB_PATH", "/data/ai_trader.db"),
+        tz=_str("TZ_NAME", "Europe/Budapest"),
+        loops=_bool("LOOPS", True),
+        app_password=_str("APP_PASSWORD"),
+        telegram_token=_str("TELEGRAM_BOT_TOKEN"),
+        telegram_chat_id=_str("TELEGRAM_CHAT_ID"),
+        ntfy_topic=_str("NTFY_TOPIC"),
+        exchange_api_key=api_key,
+        exchange_api_secret=api_secret,
+        exchange_password=_str("EXCHANGE_PASSWORD"),
+    )
+    if s.allow_short and s.is_live:
+        raise ConfigError("ALLOW_SHORT élesben nem támogatott (spot számlán nincs short)")
+    if s.max_position_pct > s.max_exposure_pct:
+        raise ConfigError("MAX_POSITION_PCT nem lehet nagyobb, mint MAX_EXPOSURE_PCT")
+    return s
