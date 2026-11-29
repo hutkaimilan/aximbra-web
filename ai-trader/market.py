@@ -96,7 +96,10 @@ class Market:
             if since > time.time() * 1000:
                 break
         dedup = {r[0]: r for r in out}
-        return [dedup[k] for k in sorted(dedup)][-bars:]
+        rows = [dedup[k] for k in sorted(dedup)]
+        if rows and rows[-1][0] + tf_ms > time.time() * 1000:
+            rows = rows[:-1]  # a még formálódó gyertya nem lezárt adat
+        return rows[-bars:]
 
     async def tickers(self, symbols: list[str]) -> dict[str, dict]:
         out: dict[str, dict] = {}

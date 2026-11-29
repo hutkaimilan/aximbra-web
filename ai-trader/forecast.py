@@ -153,12 +153,25 @@ TARGETS = [
 ]
 
 
-def quality_label(a: float | None) -> str:
+def auc_se(a: float, n_pos: float, n_neg: float) -> float:
+    """Az AUC standard hibája (Hanley–McNeil)."""
+    if n_pos < 1 or n_neg < 1:
+        return float("inf")
+    q1, q2 = a / (2 - a), 2 * a * a / (1 + a)
+    var = (a * (1 - a) + (n_pos - 1) * (q1 - a * a) + (n_neg - 1) * (q2 - a * a)) / (n_pos * n_neg)
+    return math.sqrt(max(var, 1e-12))
+
+
+def quality_label(a: float | None, n_pos: int = 0, n_neg: int = 0, horizon: int = 1) -> str:
+    """Előny csak akkor, ha az AUC statisztikailag 0,5 fölött van. Az átfedő H gyertyás célok miatt
+    a független megfigyelések száma kb. n/H, ezért azzal számolunk (különben a zaj előnynek látszik)."""
     if a is None or not math.isfinite(a):
         return "nincs elég adat"
-    if a >= 0.58:
+    h = max(1, horizon)
+    se = auc_se(a, n_pos / h, n_neg / h)
+    if a - 2 * se > 0.5:
         return "mérhető előny"
-    if a >= 0.53:
+    if a - 1 * se > 0.5 and a >= 0.53:
         return "gyenge előny"
     return "nincs előny"
 
@@ -166,8 +179,8 @@ def quality_label(a: float | None) -> str:
 class LogitForecaster:
     name = "logit-walkforward"
 
-    def __init__(self, horizon: int = 6, test_frac: float = 0.25, min_positive: int = 15):
-        self.h, self.test_frac, self.min_pos = horizon, test_frac, min_positive
+    def __init__(self, horizon: int = 6, test_frac: float = 0.25, min_positive: int = 15, min_test_events: int = 30):
+        self.h, self.test_frac, self.min_pos, self.min_test_events = horizon, test_frac, min_positive, min_test_events
 
     def predict(self, ohlcv: list[list[float]]) -> dict:
         n = len(ohlcv)
@@ -192,7 +205,7 @@ class LogitForecaster:
             y_all = y_all.astype(float)
             base = float(y_all[rows].mean())
             info = {"base_rate": round(base, 4)}
-            if y_all[train_idx].sum() < self.min_pos or y_all[test_idx].sum() < 3:
+            if y_all[train_idx].sum() < self.min_pos:
                 info.update({"p": round(base, 4), "oos_auc": None, "quality": "nincs elég adat"})
                 out["targets"][t.name] = info
                 continue
@@ -202,8 +215,13 @@ class LogitForecaster:
             brier = float(np.mean((p_test - y_all[test_idx]) ** 2))
             final = Logit().fit(X[rows], y_all[rows])
             p_now = float(final.predict(X[last:last + 1])[0])
+            n_pos_test = int(y_all[test_idx].sum())
+            # kevés tesztesemény mellett az AUC zaj (az átfedő célok miatt az események csoportosulnak is)
+            n_neg_test = len(test_idx) - n_pos_test
+            q = (quality_label(a, n_pos_test, n_neg_test, self.h)
+                 if min(n_pos_test, n_neg_test) >= self.min_test_events else "nincs elég adat")
             info.update({"p": round(p_now, 4), "oos_auc": round(a, 4) if math.isfinite(a) else None,
-                         "brier": round(brier, 4), "quality": quality_label(a)})
+                         "brier": round(brier, 4), "test_events": n_pos_test, "quality": q})
             out["targets"][t.name] = info
         # várható sáv H gyertyára (1 szigma), a döntéshozó forgatókönyveihez
         s_now = float(sig[last]) if math.isfinite(sig[last]) else 0.0

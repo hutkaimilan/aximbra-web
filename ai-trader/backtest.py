@@ -20,6 +20,7 @@ from indicators import analyze
 from market import Market, make_exchange
 
 WINDOW = 500
+FC_BARS = 3000  # az előrejelző tanulóablaka (egyezik az engine HISTORY_BARS értékével)
 
 
 def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25, fee: float = 0.001,
@@ -48,7 +49,7 @@ def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25,
         window = rows[i - WINDOW + 1:i + 1]
         tf = analyze(window[-300:])
         if i - fc_at >= retrain_every:
-            fc, fc_at = fc_model.predict(window), i
+            fc, fc_at = fc_model.predict(rows[max(0, i - FC_BARS + 1):i + 1]), i  # mint élesben: hosszú tanulóablak
         if pos:
             atr = tf["atr"]
             if pos["hw"] - pos["entry"] >= 1.5 * atr and pos["stop"] < pos["entry"]:

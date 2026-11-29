@@ -37,6 +37,7 @@ log = logging.getLogger("engine")
 ACTION_HU = {"OPEN_LONG": "vétel (long)", "OPEN_SHORT": "short nyitás", "CLOSE": "zárás", "REDUCE": "csökkentés",
              "ADJUST": "stop/cél módosítás", "HOLD": "tartás"}
 RISK_REDUCING = {"CLOSE", "REDUCE", "ADJUST"}
+HISTORY_BARS = 3000  # a döntési idősík múltja (órás gyertyánál ~4 hónap)
 
 
 def fmt(x: float | None, nd: int = 2) -> str:
@@ -249,12 +250,23 @@ class Engine:
         tf_s = TIMEFRAME_SECONDS[tf]
         key = (sym, tf)
         if self._due(key, min(tf_s, 300)) or key not in self.candles:
-            rows = await self.market.ohlcv(sym, tf, 1000)  # több múlt = stabilabb előrejelző (Binance max. 1000)
+            prev = self.candles.get(key)
+            if prev is None:
+                # induláskor hosszú múlt (lapozva): az előrejelző ettől lesz statisztikailag értékelhető
+                try:
+                    rows = await self.market.history(sym, tf, HISTORY_BARS)
+                except MarketError as e:
+                    log.warning("%s hosszú múlt nem tölthető le (%s), rövidebbel indulok", sym, e)
+                    rows = await self.market.ohlcv(sym, tf, 1000)
+            else:
+                fresh = await self.market.ohlcv(sym, tf, 200)
+                merged = {r[0]: r for r in prev}
+                merged.update({r[0]: r for r in fresh})
+                rows = [merged[k] for k in sorted(merged)][-HISTORY_BARS:]
             self._fetched_at[key] = time.time()
             if len(rows) < 60:
                 self.store.event("warn", "market", f"{sym}: kevés gyertya ({len(rows)})", sym)
                 return
-            prev = self.candles.get(key)
             self.candles[key] = rows
             if prev is not None and rows[-1][0] != prev[-1][0]:
                 self.trigger("candle", False, sym, f"új lezárt {tf} gyertya")
@@ -273,7 +285,7 @@ class Engine:
         rows = self.candles.get((sym, tf))
         if not rows or len(rows) < 60:
             return
-        main = analyze(rows)
+        main = analyze(rows[-500:])
         ctx = {}
         for ctf in self.s.context_tfs:
             r = self.candles.get((sym, ctf))
@@ -442,7 +454,8 @@ class Engine:
                 triggers, self._triggers = self._triggers, []
                 if not triggers:
                     continue
-                if not self.analysis:
+                warming = len(self.analysis) < len(self.symbols) and time.time() - self.started_at < 300
+                if not self.analysis or warming:  # induláskor várjuk meg, hogy minden piac elemzése kész legyen
                     self._triggers = triggers + self._triggers
                     await asyncio.sleep(20)
                     self._trigger_event.set()

@@ -177,3 +177,24 @@ def test_rule_decision_exits_on_trend_break():
     pos = {"side": "long", "symbol": "BTC/USDT"}
     assert rule_decision("BTC/USDT", tf, None, pos)["action"] in ("CLOSE", "HOLD")
     assert rule_decision("BTC/USDT", None, None, None)["action"] == "HOLD"
+
+
+def _ar_candles(n=1000, phi=0.35, seed=0):
+    """Önkorrelált hozamok: van valódi, kihasználható minta."""
+    rng = np.random.default_rng(seed)
+    r, p, rows, t0 = 0.0, 100.0, [], 1_700_000_000_000
+    for i in range(n):
+        r = phi * r + rng.normal(0, 0.006)
+        o, p = p, p * float(np.exp(r))
+        rows.append([t0 + i * 3_600_000, o, max(o, p) * 1.001, min(o, p) * 0.999, p, 1000 + rng.random() * 100])
+    return rows
+
+
+def test_forecaster_no_false_edge_on_random_walk():
+    labels = [make_forecaster().predict(synth_candles(1000, seed=s + 40))["targets"]["up"]["quality"] for s in range(6)]
+    assert labels.count("mérhető előny") == 0
+
+
+def test_forecaster_finds_real_pattern():
+    t = make_forecaster().predict(_ar_candles(n=3000, phi=0.6))["targets"]["up"]
+    assert t["oos_auc"] > 0.6 and t["quality"] == "mérhető előny"

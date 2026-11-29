@@ -46,6 +46,9 @@ class FakeMarket:
         rows = synth_candles(limit, TIMEFRAME_SECONDS[tf], self.base[symbol], seed=zlib.crc32(f"{symbol}{tf}".encode()) % 1000)
         return rows
 
+    async def history(self, symbol, tf, bars):
+        return await self.ohlcv(symbol, tf, min(bars, 1200))
+
     async def tickers(self, symbols):
         out = {}
         for s in symbols:
