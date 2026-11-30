@@ -69,21 +69,28 @@ class LLMResult:
 
     def json(self) -> Any:
         raw = self.text
+        if raw.startswith("```"):  # néhány modell kódkerítésbe teszi a JSON-t
+            raw = raw.strip("`").removeprefix("json").strip()
         try:
             return json.loads(raw)
         except ValueError as e:
             raise LLMError(f"a modell válasza nem érvényes JSON: {raw[:200]!r}") from e
 
 
-def estimate_cost(model: str, usage: Any) -> tuple[float, dict]:
-    pin, pout, pread = PRICING.get(model, DEFAULT_PRICE)
+def estimate_cost(model: str, usage: Any, free: bool = False) -> tuple[float, dict]:
+    free = free or model.startswith("gemini")
+    if free:
+        pin = pout = pread = 0.0  # az ingyenes keret nem kerül pénzbe (a fizetős Gemini-ár nincs nyilvántartva)
+    else:
+        pin, pout, pread = PRICING.get(model, DEFAULT_PRICE)
     inp = int(getattr(usage, "input_tokens", 0) or 0)
     out = int(getattr(usage, "output_tokens", 0) or 0)
     cr = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
     cw = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
     stu = getattr(usage, "server_tool_use", None)
     ws = int(getattr(stu, "web_search_requests", 0) or 0) if stu is not None else 0
-    cost = (inp * pin + out * pout + cr * pread + cw * pin * CACHE_WRITE_MULT) / 1_000_000 + ws * WEB_SEARCH_USD
+    search_cost = 0.0 if free else ws * WEB_SEARCH_USD
+    cost = (inp * pin + out * pout + cr * pread + cw * pin * CACHE_WRITE_MULT) / 1_000_000 + search_cost
     return cost, {"input": inp, "output": out, "cache_read": cr, "cache_write": cw, "web_searches": ws}
 
 
@@ -99,6 +106,7 @@ class LLM:
         self.disabled_reason = "" if self.enabled else (
             "az AI ki van kapcsolva (AI_ENABLED=off)" if not enabled else "nincs ANTHROPIC_API_KEY")
         self.client = client
+        self.provider = getattr(client, "provider", "anthropic")
         if self.enabled and self.client is None:
             self.client = anthropic.AsyncAnthropic(timeout=180.0, max_retries=2)
         self._sem = asyncio.Semaphore(max_concurrency)
@@ -112,6 +120,7 @@ class LLM:
     def budget_state(self) -> dict:
         spent = self.spent_today()
         return {
+            "provider": self.provider,
             "enabled": self.enabled,
             "disabled_reason": self.disabled_reason,
             "spent_today_usd": round(spent, 4),
@@ -196,7 +205,7 @@ class LLM:
                     raise LLMUnavailable("nem érem el a Claude-ot (hálózat)") from e
 
                 served = getattr(resp, "model", model) or model
-                cost, u = estimate_cost(served, resp.usage)
+                cost, u = estimate_cost(served, resp.usage, free=self.provider == "gemini")
                 total_cost += cost
                 self.store.add_usage(purpose, served, u["input"], u["output"], u["cache_read"], u["cache_write"],
                                      u["web_searches"], cost)

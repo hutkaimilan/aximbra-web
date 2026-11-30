@@ -247,7 +247,7 @@ async function refresh() {
   $("#flags").textContent = (S.halted ? "🛑 vészfék " : "") + (S.paused ? "⏸ szünet" : "");
   $("#equity").textContent = fmt(S.equity) + " USD";
   $("#daypnl").textContent = pct(S.day_pnl_pct); $("#daypnl").className = S.day_pnl_pct >= 0 ? "good" : "bad";
-  const b = S.ai_budget; $("#aicost").textContent = b.enabled ? `$${b.spent_today_usd.toFixed(2)} / $${b.budget_usd}` : "ki";
+  const b = S.ai_budget; $("#aicost").textContent = !b.enabled ? "ki" : b.provider === "gemini" ? "Gemini (ingyenes)" : `$${b.spent_today_usd.toFixed(2)} / $${b.budget_usd}`;
   $("#health").className = "dot " + (S.health.ok ? "ok" : "bad");
   $("#health").title = Object.entries(S.health.loops).map(([k, v]) => `${k}: ${v.ok ? "ok" : (v.error || "késik")}`).join("\n");
   document.querySelectorAll("#modeSeg button").forEach(x => x.classList.toggle("on", x.dataset.m === S.control_mode));

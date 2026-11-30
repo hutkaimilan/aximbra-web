@@ -189,6 +189,9 @@ class Settings:
     effort_chat: str
     ai_daily_budget_usd: float
     claude_fallbacks: bool
+    ai_provider: str
+    gemini_key: str
+    gemini_models: list[str]
     web_search_tool: str
     # ütemezés
     sentinel_seconds: int
@@ -253,6 +256,7 @@ class Settings:
             "ai_enabled": self.ai_enabled,
             "models": {"decision": self.model_decision, "triage": self.model_triage, "chat": self.model_chat},
             "ai_daily_budget_usd": self.ai_daily_budget_usd,
+            "ai_provider": self.ai_provider,
             "feeds": [n for n, _ in self.feeds],
         }
 
@@ -334,6 +338,9 @@ def load_settings() -> Settings:
         effort_chat=_choice("CLAUDE_CHAT_EFFORT", "medium", ("low", "medium", "high", "xhigh")),
         ai_daily_budget_usd=_num("AI_DAILY_BUDGET_USD", 8, 0, 1000),
         claude_fallbacks=_bool("CLAUDE_FALLBACKS", True),
+        ai_provider=_choice("AI_PROVIDER", "auto", ("auto", "anthropic", "gemini")),
+        gemini_key=_str("GEMINI_API_KEY") or _str("GOOGLE_API_KEY"),
+        gemini_models=[m.strip() for m in _str("GEMINI_MODELS").split(",") if m.strip()],
         web_search_tool=_str("CLAUDE_WEB_SEARCH_TOOL", "web_search_20260209"),
         sentinel_seconds=_int("SENTINEL_SECONDS", 20, 5, 600),
         market_seconds=_int("MARKET_SECONDS", 60, 10, 3600),

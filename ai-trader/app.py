@@ -46,6 +46,12 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
     def day_start() -> float:
         return dt.datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
+    if llm_client is None:
+        has_claude = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+        use_gemini = s.ai_provider == "gemini" or (s.ai_provider == "auto" and not has_claude and s.gemini_key)
+        if use_gemini and s.gemini_key:
+            from gemini import GeminiClient
+            llm_client = GeminiClient(s.gemini_key, s.gemini_models or None)
     llm = LLM(store, s.ai_enabled, s.ai_daily_budget_usd, day_start, fallbacks=s.claude_fallbacks, client=llm_client)
     if market is None:
         crypto = None

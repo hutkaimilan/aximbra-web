@@ -27,6 +27,7 @@ telefonra telepíthető) vezérlőpulttal, grafikonnal, döntésnaplóval és ch
 | `risk.py` | Kódban rögzített kockázati szabályok; a modell nem írhatja felül |
 | `broker.py` | Papír bróker; élesben ccxt (kripto: Binance, Kraken, …) és Alpaca (amerikai részvények, ETF-ek), idempotens megbízásokkal |
 | `chat.py` | Chat a bottal, eszközökkel (portfólió, piac, hírek, elemzés, javaslat, zárás, webes keresés) |
+| `gemini.py` | Google Gemini a Claude-kliens felületén (ingyenes alternatíva), modellváltással kifogyott keretnél |
 | `llm.py` | Minden Claude-hívás: költségmérés, napi keret, hibaosztályozás, szerveroldali tartalékmodell |
 | `app.py`, `static/` | Webes felület és API |
 | `backtest.py` | A tartalékstratégia visszatesztje múltbeli adatokon |
@@ -59,6 +60,19 @@ saját teljesítményét (nyerési arány, átlagos R, forrásonkénti eredmény
 a napi veszteséghatárt, a megbízásonkénti maximumot, a papír/éles kapcsolót, az API-kulcsokat és a saját forráskódját
 nem módosíthatja. Okai: egy veszteségsorozat után a bot a saját védelmét lazítaná, és egy hibás önmódosítás pénzzel
 a háttérben gyorsan sokat veszíthetne. A plafonokat a Railway-en te emeled, ha akarod.
+
+## AI-szolgáltató: Claude vagy Gemini (ingyenes)
+
+- `ANTHROPIC_API_KEY` megadva → Claude (alap). Csak `GEMINI_API_KEY` megadva → Google Gemini. `AI_PROVIDER=gemini|anthropic|auto`
+  kényszeríti a választást.
+- **Ingyenes Gemini-kulcs:** aistudio.google.com → bejelentkezés Google-fiókkal → „Get API key”. Kártya nem kell.
+- A Gemini ugyanazt tudja a boton belül (döntés, hírértékelés, háttérkeresés Google-kereséssel, chat eszközökkel), de
+  korlátokkal: az ingyenes keret kicsi és modellenként külön számít, ezért a bot kifogyáskor a `GEMINI_MODELS` lista
+  következő modelljére vált (alap: `gemini-flash-latest,gemini-3.8-flash,gemini-3.7-flash,gemini-3.5-flash,gemini-3.5-flash-lite`);
+  ha mind kifogy, szünetet tart, és a szabályalapú stratégia dönt. A chatben a webes keresés kimarad (a Gemini nem engedi
+  egyszerre a függvényhívást és a Google-keresést); a hírek és az óránkénti háttérkeresés megvan.
+- A Google az ingyenes szint adatait felhasználhatja a modelljei fejlesztéséhez: ne tegyél bele olyat, amit nem szeretnél.
+- A költségszámláló Geminivel 0 USD-t mutat (az ingyenes keret nem kerül pénzbe).
 
 ## Vezérlési módok
 
