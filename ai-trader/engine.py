@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from brain import Brain
+from brain import Brain, load_knowledge
 from broker import BrokerError, BrokerUnknown, Fill, NothingToSell
 from config import TIMEFRAME_SECONDS, Settings
 from forecast import make_forecaster
@@ -73,7 +73,8 @@ class Engine:
                 pass
         self.news = news or NewsWatcher(store, llm, s.feeds, self.universe.keywords, s.model_triage, s.effort_triage)
         self.researcher = researcher or WebResearcher(store, llm, s.model_chat, s.web_search_tool, lambda: self.focus)
-        self.brain = brain or Brain(llm, s.model_decision, s.effort_decision)
+        self.brain = brain or Brain(llm, s.model_decision, s.effort_decision, mode=s.decision_mode,
+                                    knowledge=load_knowledge(), veto_on_error=s.llm_veto_on_error)
         self.playbook = Playbook(store, s)
         self.risk = RiskGate(s, overrides=self.playbook.values)
         self.autonomy = Autonomy(self)
@@ -247,15 +248,25 @@ class Engine:
         cash = await self.cash(fresh_cash)
         exposure = sum(p["qty"] * (self.price(p["symbol"]) or p["entry_price"]) for p in positions)
         equity = cash + sum(self.position_value(p, self.price(p["symbol"])) for p in positions)
-        day_key = dt.datetime.now(self.tz).strftime("%Y-%m-%d")
+        now_l = dt.datetime.now(self.tz)
+        day_key, week_key = now_l.strftime("%Y-%m-%d"), now_l.strftime("%G-W%V")
+        btc = self.price("BTC/USDT") or self.price("BTC-USD")
         if self.store.get("day_key") != day_key:
             self.store.set("day_key", day_key)
             self.store.set("day_start_equity", equity)
+            self.store.set("day_start_btc", btc)
+        if self.store.get("week_key") != week_key:
+            self.store.set("week_key", week_key)
+            self.store.set("week_start_equity", equity)
+        if not self.store.get("demo_start") and btc:
+            self.store.set("demo_start", {"ts": time.time(), "equity": equity, "btc": btc})  # a demó-értékelés kezdőpontja
         peak = max(float(self.store.get("peak_equity", equity) or equity), equity)
         self.store.set("peak_equity", peak)
         return Portfolio(equity=equity, cash=cash, exposure=exposure, positions=positions,
                          day_start_equity=float(self.store.get("day_start_equity", equity) or equity),
-                         peak_equity=peak, halted=self.halted, paused=self.paused)
+                         peak_equity=peak, halted=self.halted, paused=self.paused,
+                         week_start_equity=float(self.store.get("week_start_equity", equity) or equity),
+                         entries_today=self.store.entries_since(self.day_start()))
 
     def market_info(self, symbol: str) -> MarketInfo:
         p = self.prices.get(symbol) or {}
@@ -476,6 +487,69 @@ class Engine:
         if time.time() - self._last_equity_snap >= 300:
             self._last_equity_snap = time.time()
             self.store.add_equity(pf.equity, pf.cash, pf.exposure)
+        now_l = dt.datetime.now(self.tz)
+        if now_l.hour >= 21 and self.store.get("report_day") != now_l.strftime("%Y-%m-%d"):
+            self.store.set("report_day", now_l.strftime("%Y-%m-%d"))
+            txt = self.daily_report(pf)
+            self.store.event("info", "report", txt)
+            self.notify(txt)
+
+    def daily_report(self, pf) -> str:
+        """Napi magyar összesítő a benchmarkkal (BTC megtartása) — a tudásbázis 7. pontja szerint."""
+        start = pf.day_start_equity or pf.equity
+        pnl = pf.equity - start
+        btc0, btc = self.store.get("day_start_btc"), self.price("BTC/USDT") or self.price("BTC-USD")
+        bench = f"{(btc / btc0 - 1):+.2%}" if btc0 and btc else "nincs adat"
+        closed_today = self.store.closed_since(self.day_start())
+        all_closed = self.store.closed_positions(500)
+        wins = [c for c in all_closed if (c["pnl"] or 0) > 0]
+        dd = pf.equity / pf.peak_equity - 1 if pf.peak_equity else 0
+        lines = [f"📊 Napi összesítő ({dt.datetime.now(self.tz):%Y.%m.%d})",
+                 f"Tőke: {start:,.2f} → {pf.equity:,.2f} USD ({pnl:+,.2f}, {pnl / start:+.2%}) díjak után".replace(",", " "),
+                 f"Ugyanez idő alatt a BTC megtartása: {bench}",
+                 f"Ma lezárt kötés: {len(closed_today)} · Nyerési arány összesen: "
+                 + (f"{len(wins) / len(all_closed):.0%} ({len(all_closed)} kötésből)" if all_closed else "még nincs lezárt kötés"),
+                 f"Visszaesés a csúcstól (drawdown): {dd:.1%}"]
+        flt = self.store.events_since(self.day_start(), "filter")
+        if flt:
+            lines.append("Az AI-szűrő ma:")
+            lines += [f"• {e['message']}" for e in flt[-6:]]
+        return "\n".join(lines)
+
+    def evaluation(self) -> dict:
+        """Demó-értékelés a kill-kritérium szerint: van-e alapja éles pénznek."""
+        s = self.s
+        st = self.store.get("demo_start") or {}
+        if not st:
+            return {"status": "folyamatban", "reason": "még nincs kezdőpont (az első árfolyam után indul)"}
+        days = (time.time() - st["ts"]) / 86400
+        closed = [c for c in self.store.closed_positions(5000) if (c.get("closed_at") or 0) >= st["ts"]]
+        eq_rows = self.store.equity_series(st["ts"])
+        eq_now = eq_rows[-1]["equity"] if eq_rows else st["equity"]
+        peak, mdd = st["equity"], 0.0
+        for r in eq_rows:
+            peak = max(peak, r["equity"])
+            mdd = min(mdd, r["equity"] / peak - 1)
+        ret = eq_now / st["equity"] - 1 if st["equity"] else 0
+        btc = self.price("BTC/USDT") or self.price("BTC-USD")
+        bench = btc / st["btc"] - 1 if btc and st.get("btc") else None
+        checks = {
+            "napok": {"value": round(days, 1), "need": s.demo_min_days, "ok": days >= s.demo_min_days},
+            "lezart_kotesek": {"value": len(closed), "need": s.demo_min_trades, "ok": len(closed) >= s.demo_min_trades},
+            "hozam_vs_btc": {"value": round(ret, 4), "bench": round(bench, 4) if bench is not None else None,
+                             "ok": bench is not None and ret > bench},
+            "max_drawdown": {"value": round(mdd, 4), "limit": -s.demo_max_drawdown, "ok": -mdd < s.demo_max_drawdown},
+        }
+        enough = checks["napok"]["ok"] and checks["lezart_kotesek"]["ok"]
+        if not checks["max_drawdown"]["ok"]:
+            status, why = "megbukott", "a visszaesés átlépte a határt: nincs éles pénz, újratervezés"
+        elif not enough:
+            status, why = "folyamatban", f"még {max(0, s.demo_min_days - days):.0f} nap és/vagy {max(0, s.demo_min_trades - len(closed))} lezárt kötés kell"
+        elif checks["hozam_vs_btc"]["ok"]:
+            status, why = "átment", "díjak után veri a BTC megtartását elfogadható visszaeséssel; élesben is csak elveszíthető összeggel"
+        else:
+            status, why = "megbukott", "díjak után nem veri a BTC megtartását: nincs éles pénz, újratervezés"
+        return {"status": status, "reason": why, "since": st["ts"], "checks": checks}
 
     async def _manage_positions(self) -> None:
         for pos in self.store.open_positions():
@@ -753,7 +827,10 @@ class Engine:
             for lesson in data.get("lessons", []):
                 self.store.add_lesson(lesson)
             acts = [d for d in data["decisions"] if d["action"] != "HOLD"]
-            label = "AI" if meta["source"] == "ai" else "szabályalapú"
+            label = {"ai": "AI", "filter": "szabálymag + AI-szűrő"}.get(meta["source"], "szabályalapú")
+            for v in meta.get("verdicts", []):
+                word = {"ENGED": "engedte", "CSOKKENT": f"csökkentette ({v['reduce_pct']:.0f}%)", "VETO": "megvétózta"}[v["verdict"]]
+                self.store.event("info", "filter", f"{v['symbol']}: az AI-szűrő {word} — {v['reason']}", v["symbol"])
             summary = ", ".join(f"{d['symbol']} {ACTION_HU[d['action']]}" for d in acts) or "minden piacon tartás"
             self.store.event("info", "decision", f"{label} döntés: {summary}", None,
                              {"decision_id": did, "note": meta["note"], "cost_usd": round(meta["cost_usd"], 4)})

@@ -52,6 +52,10 @@ class Chat:
         self.engine, self.llm, self.model, self.effort = engine, llm, model, effort
         self.store = engine.store
         self._lock = asyncio.Lock()
+        from brain import load_knowledge
+        kb = load_knowledge()
+        # a tudásbázis szabályai a chatben is érvényesek (alapigazságok, vétó-esetek, kockázati elvek, tilalmak)
+        self.system = SYSTEM + ("\n\n# Tudásbázis (kötelező keret)\n" + kb if kb else "")
         sym = {"type": "string", "description": "Ticker. Részvény/ETF/áru/deviza Yahoo-formátumban (TSLA, AAPL, SAP.DE, GC=F, EURUSD=X), kripto: BTC/USDT"}
         self.tools = [
             _tool("get_portfolio", "Tőke, készpénz, nyitott pozíciók, függő javaslatok, vezérlési mód és állapot.", {}),
@@ -109,7 +113,7 @@ class Chat:
 
     async def _loop(self, msgs: list, used: list, proposals: list, max_turns: int = 8) -> str:
         for _ in range(max_turns):
-            res = await self.llm.create(purpose="chat", model=self.model, system=SYSTEM, messages=msgs,
+            res = await self.llm.create(purpose="chat", model=self.model, system=self.system, messages=msgs,
                                         max_tokens=8000, effort=self.effort, tools=self.tools)
             resp = res.response
             calls = [b for b in resp.content if getattr(b, "type", "") == "tool_use"]

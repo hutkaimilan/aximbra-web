@@ -44,6 +44,22 @@ telefonra telepíthető) vezérlőpulttal, grafikonnal, döntésnaplóval és ch
 A nem dolláros instrumentumokat (pl. SAP.DE euróban) a friss árfolyammal USD-re váltja. Zárt piacon nem nyit; a
 részvények éjszakai/hétvégi árrését (gap) a stop a nyitáskor kezeli.
 
+## Döntési modell (alapértelmezés: szabálymag + AI-szűrő)
+
+A `knowledge/` mappa a kutatási jelentés két fájlja:
+- `risk_limits.json`: kemény limitek; a kockázati modul olvassa, a környezeti változók csak szigoríthatnak rajta, az AI
+  semmit nem írhat felül. Most: csak BTC/USDT és ETH/USDT kereskedhető (a szkenner továbbra is lát mindent), 4 órás jel napi
+  szűrővel, max. 3 kötés/nap, max. 2 pozíció, 1% kockázat/kötés, 3% napi és 6% heti veszteséghatár, 15%-os vészfék, a várható
+  nyereségnek a körös költség 3×-át fedeznie kell, tőkeáttét nincs.
+- `trader_tudasbazis.md`: az AI-szűrő rendszerpromptja (és a chat kerete).
+
+`DECISION_MODE=filter` (alap): a szabálymag (trendkövetés: kitörés emelkedő trendben, napi trend a 200 napos átlag felett)
+ad belépési jelet, az AI csak ENGED / CSÖKKENT x% / VÉTÓ ítéletet hozhat; hibánál vagy időtúllépésnél vétó. Jel nélkül
+nincs AI-hívás. `DECISION_MODE=ai`: a korábbi mód, ahol az AI dönt.
+
+**Demó-értékelés** (`/api/evaluation`, Áttekintés fül): 90 nap és 30 lezárt kötés után díjak után verje a BTC megtartását,
+15% alatti visszaeséssel; különben nincs éles pénz. **Napi riport** 21:00 után a naplóba és értesítésbe (ntfy/Telegram).
+
 ## Önállóság és önfejlesztés
 
 A bot nem csak végrehajt: `AUTONOMY_HOURS` (alap 6) óránként önértékelést végez (`autonomy.py`), ahol Claude átnézi a

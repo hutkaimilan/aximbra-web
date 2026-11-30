@@ -116,6 +116,12 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
       <div class="muted" style="font-size:12px;margin-top:6px">Bármely részvény, ETF, áru, deviza vagy kripto. Stop nélkül 2×ATR stopot teszek. A kockázati korlátok a kézi megbízásra is érvényesek; zárt piacon nem nyit.</div>
     </div>
   </div>
+  <div class="card" style="margin-top:12px">
+    <div class="row"><h2 style="margin:0">Demó-értékelés (mehet-e éles pénz?)</h2><span class="sp"></span><b id="evStatus"></b></div>
+    <div id="evReason" class="muted" style="margin:6px 0 8px"></div>
+    <div id="evChecks" class="row"></div>
+    <div class="muted" style="font-size:12px;margin-top:8px">Szabály: legalább 90 nap és 30 lezárt kötés után díjak után verje a BTC megtartását, és a visszaesés maradjon 15% alatt. Ha nem: nincs éles pénz, újratervezés.</div>
+  </div>
   <div class="card" style="margin-top:12px" id="propCard"><h2>Jóváhagyásra vár</h2><div id="proposals" class="muted">Nincs függő javaslat.</div></div>
   <div class="card" style="margin-top:12px"><h2>Nyitott pozíciók</h2><div class="scroll"><table id="posTable"></table></div><div id="noPos" class="muted">Nincs nyitott pozíció.</div></div>
   <h2 style="font-size:13px;color:var(--muted);margin:18px 2px 8px;text-transform:uppercase;letter-spacing:.6px">Piacok</h2>
@@ -258,7 +264,7 @@ async function refresh() {
   $("#aiNote").textContent = !b.enabled ? `AI kikapcsolva: ${b.disabled_reason}. A szabályalapú stratégia dolgozik.` :
     (b.cooldown_seconds ? `AI pihen ${b.cooldown_seconds} mp-ig: ${b.last_error}` : (S.last_decision ? `Utolsó döntés: ${tm(S.last_decision.ts)} (${S.last_decision.source === "ai" ? "AI" : "szabályalapú"})` : "Még nem volt döntés."));
   fillSymbols();
-  renderProposals(); renderPositions(); renderMarkets(); renderEquity(); renderStats();
+  renderProposals(); renderPositions(); renderMarkets(); renderEquity(); renderStats(); renderEval();
 }
 
 function fillSymbols() {
@@ -272,6 +278,18 @@ function fillSymbols() {
   }
   const tf = $("#mTf");
   if (!tf.options.length) [S.settings.decision_tf, ...S.settings.context_tfs, "1m"].forEach(x => tf.append(el("option", {value: x, text: x})));
+}
+
+async function renderEval() {
+  const d = await api("/api/evaluation").catch(() => null); if (!d) return;
+  const col = {"átment": "good", "megbukott": "bad", "folyamatban": "warn"}[d.status] || "";
+  $("#evStatus").textContent = d.status; $("#evStatus").className = col; $("#evReason").textContent = d.reason || "";
+  const c = d.checks || {}, box = $("#evChecks"); box.replaceChildren();
+  const item = (label, txt, ok) => box.append(el("span", {class: "pill", style: "font-size:13px;padding:4px 10px"}, ok ? "✓ " : "· ", label + ": ", el("b", {text: txt})));
+  if (c.napok) item("napok", `${c.napok.value} / ${c.napok.need}`, c.napok.ok);
+  if (c.lezart_kotesek) item("lezárt kötés", `${c.lezart_kotesek.value} / ${c.lezart_kotesek.need}`, c.lezart_kotesek.ok);
+  if (c.hozam_vs_btc) item("hozam vs. BTC", `${pct(c.hozam_vs_btc.value)} vs ${c.hozam_vs_btc.bench === null ? "–" : pct(c.hozam_vs_btc.bench)}`, c.hozam_vs_btc.ok);
+  if (c.max_drawdown) item("max. visszaesés", pct(c.max_drawdown.value), c.max_drawdown.ok);
 }
 
 function renderProposals() {

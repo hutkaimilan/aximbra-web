@@ -24,13 +24,14 @@ FC_BARS = 3000  # az előrejelző tanulóablaka (egyezik az engine HISTORY_BARS 
 
 
 def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25, fee: float = 0.001,
-             slip: float = 0.0005, trail_atr: float = 2.5, retrain_every: int = 24) -> dict:
+             slip: float = 0.0005, trail_atr: float = 2.5, retrain_every: int = 24,
+             daily_rows: list[list[float]] | None = None, start_at: int | None = None) -> dict:
     fc_model = make_forecaster()
     equity, cash = 10_000.0, 10_000.0
     pos = None
     trades, curve = [], []
     fc, fc_at = None, -10**9
-    start = WINDOW
+    start = max(WINDOW, start_at or 0)
     for i in range(start, len(rows) - 1):
         o, h, l, c = rows[i][1:5]
         if pos:
@@ -57,7 +58,12 @@ def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25,
             trail = pos["hw"] - trail_atr * atr
             if pos["hw"] - pos["entry"] >= 2 * atr and trail > pos["stop"]:
                 pos["stop"] = trail
-        d = rule_decision("X", tf, fc, {"side": "long"} if pos else None)
+        daily = None
+        if daily_rows is not None:
+            cut = [r for r in daily_rows if r[0] + 86_400_000 <= rows[i][0] + 1]  # csak lezárt napi gyertyák (nincs előretekintés)
+            if len(cut) >= 60:
+                daily = analyze(cut[-250:])
+        d = rule_decision("X", tf, fc, {"side": "long"} if pos else None, daily)
         nxt_open = rows[i + 1][1]
         if pos and d["action"] == "CLOSE":
             px = nxt_open * (1 - slip)

@@ -366,6 +366,11 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
         eng: Engine = need(req, True)
         return {"ok": eng.reject(pid, "felület")}
 
+    @app.get("/api/evaluation")
+    async def evaluation(req: Request):
+        eng: Engine = need(req)
+        return eng.evaluation()
+
     @app.get("/api/scan")
     async def scan(req: Request):
         eng: Engine = need(req)

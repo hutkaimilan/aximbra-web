@@ -143,6 +143,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", "titok-123")
     monkeypatch.setenv("APP_AUTH", "on")
     monkeypatch.setenv("WATCHLIST", "none")
+    monkeypatch.setenv("DECISION_MODE", "ai")  # a régi tesztek az "AI dönt" üzemmódot vizsgálják; a szűrőt külön teszt
     return monkeypatch
 
 

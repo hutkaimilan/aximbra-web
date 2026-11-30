@@ -25,6 +25,8 @@ class Portfolio:
     peak_equity: float
     halted: bool = False
     paused: bool = False
+    week_start_equity: float = 0.0
+    entries_today: int = 0
 
     def position(self, symbol: str) -> dict | None:
         return next((p for p in self.positions if p["symbol"] == symbol), None)
@@ -62,6 +64,10 @@ class RiskGate:
     def daily_loss_hit(self, pf: Portfolio) -> bool:
         return pf.day_start_equity > 0 and pf.equity / pf.day_start_equity - 1 <= -self.s.daily_loss_limit
 
+    def weekly_loss_hit(self, pf: Portfolio) -> bool:
+        return (self.s.weekly_loss_limit > 0 and pf.week_start_equity > 0
+                and pf.equity / pf.week_start_equity - 1 <= -self.s.weekly_loss_limit)
+
     def kill_switch_hit(self, pf: Portfolio) -> bool:
         return pf.peak_equity > 0 and pf.equity / pf.peak_equity - 1 <= -self.s.kill_drawdown
 
@@ -76,6 +82,12 @@ class RiskGate:
             return Verdict(False, "a vészfék (max. visszaesés) aktív: új pozíció nem nyitható")
         if pf.paused:
             return Verdict(False, "a kereskedés szüneteltetve")
+        if s.allowed_symbols and sym not in s.allowed_symbols:
+            return Verdict(False, f"{sym}: csak az engedélyezett listán kereskedik ({', '.join(s.allowed_symbols)}; risk_limits.json)")
+        if s.max_trades_per_day and pf.entries_today >= s.max_trades_per_day:
+            return Verdict(False, f"elérte a napi kötéskorlátot ({s.max_trades_per_day}); a túlkereskedés megeszi a nyereséget")
+        if self.weekly_loss_hit(pf):
+            return Verdict(False, f"elérte a heti veszteségkorlátot ({s.weekly_loss_limit:.0%}); a héten nincs új nyitás")
         if side == "short" and not s.allow_short:
             return Verdict(False, "short nem engedélyezett (ALLOW_SHORT=off)")
         if pf.position(sym):
@@ -144,6 +156,17 @@ class RiskGate:
         if caps[binding] < notional:
             notional = caps[binding]
             notes.append(f"méret korlátozva: {binding}")
+        scale = _num(p.get("size_scale"), 1.0)
+        scale = min(max(scale, 0.0), 1.0)  # az AI-szűrő csak csökkenthet
+        if scale < 1.0:
+            notional *= scale
+            notes.append(f"AI-szűrő: méret {scale:.0%}-ra csökkentve")
+        if s.min_edge_cost_ratio > 0:
+            round_trip = 2 * (s.fee_rate + s.slippage)
+            edge = abs(tp - price) / price
+            if edge < s.min_edge_cost_ratio * round_trip:
+                return Verdict(False, f"a várható nyereség ({edge:.2%}) nem fedezi a költségek {s.min_edge_cost_ratio:g}×-át "
+                                      f"({s.min_edge_cost_ratio * round_trip:.2%})")
         if notional < mi.min_notional:
             return Verdict(False, f"a megengedett méret ({notional:.2f}) a tőzsdei minimum ({mi.min_notional}) alatt")
         qty = notional / price

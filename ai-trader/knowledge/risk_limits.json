@@ -1,0 +1,47 @@
+{
+  "_megjegyzes": "Kemény kockázati limitek. A kockázati modul olvassa, az LLM nem írhatja felül. Bármelyik limit sérül -> a bot nem nyit új pozíciót, és Telegramon riaszt.",
+  "version": "2026-12-01",
+  "mode": "demo",
+  "allowed_symbols": ["BTCUSDT", "ETHUSDT"],
+  "signal_timeframes": ["4h", "1d"],
+  "monitor_interval_minutes": 5,
+  "max_trades_per_day": 3,
+  "max_open_positions": 2,
+  "max_leverage": 1,
+  "order_type": "limit",
+  "position_sizing": {
+    "method": "atr_volatility",
+    "atr_period": 20,
+    "max_risk_per_trade_pct": 1.0,
+    "kelly_fraction_cap": 0.25,
+    "max_position_pct_of_equity": 25.0
+  },
+  "loss_limits": {
+    "max_daily_loss_pct": 3.0,
+    "max_weekly_loss_pct": 6.0,
+    "kill_switch_drawdown_pct": 15.0,
+    "_megjegyzes": "kill_switch_drawdown_pct elérése: minden pozíció zárása, a bot leáll, csak kézi újraindítással megy tovább."
+  },
+  "cost_model": {
+    "assumed_fee_pct_per_side": 0.1,
+    "assumed_slippage_pct": 0.05,
+    "min_expected_edge_vs_cost_ratio": 3.0
+  },
+  "llm_filter": {
+    "can_open_position": false,
+    "can_increase_size": false,
+    "can_reduce_size": true,
+    "can_veto": true,
+    "default_on_error_or_timeout": "VETO"
+  },
+  "demo_evaluation": {
+    "min_days": 90,
+    "min_closed_trades": 30,
+    "benchmark": "BTCUSDT buy-and-hold",
+    "go_live_only_if": {
+      "net_return_after_costs_beats_benchmark": true,
+      "max_drawdown_pct_below": 15.0
+    },
+    "_megjegyzes": "Ha bármelyik feltétel nem teljesül: nincs éles pénz, újratervezés."
+  }
+}

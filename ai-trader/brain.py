@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 
 from llm import LLM, LLMError
@@ -175,10 +176,13 @@ def _hold(sym: str, why: str) -> dict:
             "scenarios": [], "next_check_minutes": 60}
 
 
-def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | None) -> dict:
-    """Átlátható tartalékstratégia (és a visszateszt alapja): trend + kitörés + előrejelző szűrő."""
+def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | None, daily: dict | None = None) -> dict:
+    """Szabálymag (és a visszateszt alapja): trendkövetés — kitörés emelkedő trendben, napi trendszűrővel,
+    előrejelző-szűrővel. A time-series momentum a legjobban igazolt, botba önthető előny (Moskowitz–Ooi–Pedersen)."""
     if not tf:
         return _hold(sym, "nincs elég piaci adat")
+    daily_down = bool(daily) and (daily.get("trend") == "csökkenő" or (daily.get("dist_ema200_atr") is not None
+                                                                     and daily["dist_ema200_atr"] < 0))
     price, atr = tf["price"], tf.get("atr") or tf["price"] * 0.02
     t = (fc or {}).get("targets", {}) if fc and fc.get("available") else {}
     up, crash = t.get("up", {}), t.get("crash", {})
@@ -195,6 +199,8 @@ def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | N
             return d
         return _hold(sym, "a pozíció tartása: nincs kilépési jel")
 
+    if daily_down:
+        return _hold(sym, "nincs belépés: a napi trend lefelé mutat (ár a 200 napos átlag alatt)")
     trend_ok = tf["trend"] == "emelkedő"
     trigger = tf["breakout_up"] or (tf.get("squeeze") and tf.get("volume_surge"))
     fc_ok = (not usable(up)) or up.get("p", 0) >= up.get("base_rate", 0.5) + 0.03
@@ -210,12 +216,46 @@ def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | N
     return _hold(sym, "nincs belépési jel")
 
 
+FILTER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "verdicts": {"type": "array", "items": {"type": "object", "properties": {
+            "symbol": {"type": "string"},
+            "verdict": {"type": "string", "enum": ["ENGED", "CSOKKENT", "VETO"]},
+            "reduce_pct": {"type": "number"},
+            "reason": {"type": "string"}},
+            "required": ["symbol", "verdict", "reduce_pct", "reason"], "additionalProperties": False}},
+    },
+    "required": ["summary", "verdicts"],
+    "additionalProperties": False,
+}
+FILTER_OUTPUT = """
+## Kimenet
+A bemenetben a `signals` lista a szabálymag belépési jelei. Mindegyikre pontosan egy ítélet: verdict = ENGED | CSOKKENT | VETO,
+reduce_pct = a méretcsökkentés százaléka (0–100; ENGED-nél 0, VETO-nál 100), reason = 1–2 mondat magyarul, egyszerűen.
+summary: egy mondat a piaci helyzetről. Nem nyithatsz új pozíciót, nem növelhetsz méretet, és nem adhatsz más jelet."""
+
+
+def load_knowledge(path: str | None = None) -> str:
+    path = path or os.environ.get("KNOWLEDGE_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "knowledge",
+                                                                    "trader_tudasbazis.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 class Brain:
-    def __init__(self, llm: LLM, model: str, effort: str):
+    def __init__(self, llm: LLM, model: str, effort: str, mode: str = "ai", knowledge: str = "", veto_on_error: bool = True):
         self.llm, self.model, self.effort = llm, model, effort
+        self.mode, self.knowledge, self.veto_on_error = mode, knowledge, veto_on_error
 
     async def decide(self, context: dict, symbols: list[str]) -> tuple[dict, dict]:
-        """(döntések, meta). A meta: source=ai|rules, model, cost_usd, note."""
+        """(döntések, meta). A meta: source=ai|rules|filter, model, cost_usd, note."""
+        if self.mode == "filter":
+            return await self._filtered(context, symbols)
         ok, why = self.llm.available("decision")
         if ok:
             try:
@@ -230,11 +270,69 @@ class Brain:
                 log.warning("AI-döntés helyett szabályalapú: %s", why)
         return self.rules(context, why, symbols), {"source": "rules", "model": None, "cost_usd": 0.0, "note": why}
 
+    async def _filtered(self, context: dict, symbols: list[str]) -> tuple[dict, dict]:
+        """Szabálymag jelez → az AI csak engedhet, csökkenthet vagy vétózhat (soha nem nyit, nem növel)."""
+        data = self.rules(context, "szabálymag", symbols)
+        entries = [d for d in data["decisions"] if d["action"] in ("OPEN_LONG", "OPEN_SHORT")]
+        meta = {"source": "filter", "model": None, "cost_usd": 0.0, "note": "", "verdicts": []}
+        data["market_view"] = "Szabálymag (trendkövetés, 4 órás jel, napi trendszűrő)" + (
+            f": {len(entries)} belépési jel, AI-szűrőn át." if entries else ": nincs belépési jel.")
+        if not entries:
+            return data, meta
+        verdicts: dict[str, dict] = {}
+        ok, why = self.llm.available("decision")
+        if ok:
+            payload = {
+                "now_utc": context.get("now_utc"),
+                "signals": [{"symbol": d["symbol"], "action": d["action"], "rule_reason": d["thesis"], "stop_loss": d["stop_loss"],
+                             "take_profit": d["take_profit"],
+                             "market": {k: (context.get("markets", {}).get(d["symbol"], {}) or {}).get(k)
+                                        for k in ("price", "tf", "context", "forecast", "sentinel", "name", "kind")}}
+                            for d in entries],
+                "portfolio": context.get("portfolio"), "closed_trades": context.get("closed_trades"),
+                "news": context.get("news"), "web_research": context.get("web_research"),
+                "macro": (context.get("market_scan") or {}).get("macro"),
+            }
+            try:
+                res = await self.llm.create(purpose="decision", model=self.model, system=self.knowledge + FILTER_OUTPUT,
+                                            messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)}],
+                                            max_tokens=4000, effort="medium", output_schema=FILTER_SCHEMA)
+                out = res.json()
+                meta.update(model=res.model, cost_usd=res.cost_usd)
+                for v in out.get("verdicts") or []:
+                    sym = str(v.get("symbol", "")).upper()
+                    if v.get("verdict") in ("ENGED", "CSOKKENT", "VETO"):
+                        verdicts[sym] = {"verdict": v["verdict"], "reduce_pct": _f(v.get("reduce_pct"), 0, 100) or 0.0,
+                                         "reason": str(v.get("reason", ""))[:400]}
+                if out.get("summary"):
+                    data["market_view"] += " " + str(out["summary"])[:600]
+            except LLMError as e:
+                why = str(e)
+        for d in entries:
+            v = verdicts.get(d["symbol"])
+            if v is None:  # nincs ítélet (hiba, időtúllépés, kihagyott jel)
+                if self.veto_on_error:
+                    v = {"verdict": "VETO", "reduce_pct": 100.0, "reason": f"az AI-szűrő nem ítélt ({why or 'nincs válasz'}): biztonsági vétó"}
+                else:
+                    v = {"verdict": "ENGED", "reduce_pct": 0.0, "reason": "az AI-szűrő nem ítélt; a szabálymag jele változatlan"}
+            d["filter"] = v
+            meta["verdicts"].append({"symbol": d["symbol"], **v})
+            if v["verdict"] == "VETO":
+                d.update({"action": "HOLD", "thesis": f"AI-vétó: {v['reason']} (szabálymag: {d['thesis']})"})
+            elif v["verdict"] == "CSOKKENT":
+                d["size_scale"] = round(1 - v["reduce_pct"] / 100.0, 3)
+                d["thesis"] = f"{d['thesis']} · AI: méret −{v['reduce_pct']:.0f}% ({v['reason']})"
+            else:
+                d["thesis"] = f"{d['thesis']} · AI: engedve ({v['reason']})"
+        meta["note"] = why if not verdicts else ""
+        return data, meta
+
     def rules(self, context: dict, why: str, symbols: list[str]) -> dict:
         positions = {p["symbol"]: p for p in context.get("portfolio", {}).get("positions", [])}
         decisions = []
         for sym in symbols:
             m = context.get("markets", {}).get(sym, {})
-            decisions.append(rule_decision(sym, m.get("tf"), m.get("forecast"), positions.get(sym)))
+            decisions.append(rule_decision(sym, m.get("tf"), m.get("forecast"), positions.get(sym),
+                                           (m.get("context") or {}).get("1d")))
         return {"market_view": f"Szabályalapú döntés ({why}).", "risk_regime": "normal",
                 "decisions": decisions, "lessons": [], "focus_requests": [], "generated_at": time.time()}

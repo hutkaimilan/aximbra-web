@@ -6,7 +6,8 @@ Hibás vagy veszélyes érték esetén a szolgáltatás el sem indul (ConfigErro
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+import json
+from dataclasses import dataclass, field, replace
 
 LIVE_CONFIRM_PHRASE = "I_UNDERSTAND_REAL_MONEY"
 
@@ -236,6 +237,17 @@ class Settings:
     alpaca_key: str = ""
     alpaca_secret: str = ""
     alpaca_paper: bool = True
+    # --- risk_limits.json (kemény limitek; az LLM nem írhatja felül) ---
+    allowed_symbols: list[str] = field(default_factory=list)   # üres = nincs szűkítés
+    max_trades_per_day: int = 0                                 # 0 = nincs korlát
+    weekly_loss_limit: float = 0.0                              # 0 = nincs korlát
+    min_edge_cost_ratio: float = 0.0                            # várható nyereség / körös költség minimuma
+    llm_veto_on_error: bool = True                              # az AI-szűrő hibájakor a jel elutasítva
+    decision_mode: str = "filter"                               # filter: szabálymag + AI-vétó; ai: az AI dönt
+    demo_min_days: int = 90
+    demo_min_trades: int = 30
+    demo_max_drawdown: float = 0.15
+    limits_version: str = ""
 
     @property
     def is_live(self) -> bool:
@@ -271,8 +283,68 @@ class Settings:
             "models": {"decision": self.model_decision, "triage": self.model_triage, "chat": self.model_chat},
             "ai_daily_budget_usd": self.ai_daily_budget_usd,
             "ai_provider": self.ai_provider,
+            "decision_mode": self.decision_mode,
+            "allowed_symbols": self.allowed_symbols,
+            "max_trades_per_day": self.max_trades_per_day,
+            "weekly_loss_limit": self.weekly_loss_limit,
+            "min_edge_cost_ratio": self.min_edge_cost_ratio,
+            "limits_version": self.limits_version,
             "feeds": [n for n, _ in self.feeds],
         }
+
+
+def exchange_symbol(sym: str) -> str:
+    """"BTCUSDT" → "BTC/USDT" (ccxt-forma); a Yahoo-tickerek (TSLA, GC=F) változatlanok."""
+    s = sym.strip().upper()
+    if "/" in s:
+        return s
+    for q in ("USDT", "USDC", "BUSD", "FDUSD"):
+        if s.endswith(q) and len(s) > len(q):
+            return f"{s[:-len(q)]}/{q}"
+    return s
+
+
+def apply_risk_limits(s: "Settings", path: str) -> "Settings":
+    """A risk_limits.json a kockázat plafonja: a környezeti változók ennél csak szigorúbbak lehetnek."""
+    if not path or not os.path.exists(path):
+        return s
+    try:
+        with open(path, encoding="utf-8") as f:
+            L = json.load(f)
+        ps, ll, cm, lf, de = (L.get("position_sizing") or {}), (L.get("loss_limits") or {}), (L.get("cost_model") or {}), \
+            (L.get("llm_filter") or {}), (L.get("demo_evaluation") or {})
+        pct = lambda v, d: float(v) / 100.0 if v is not None else d  # noqa: E731
+        allowed = [exchange_symbol(x) for x in L.get("allowed_symbols") or []]
+        tfs = [t for t in (L.get("signal_timeframes") or []) if t in TIMEFRAME_SECONDS]
+        if int(L.get("max_leverage", 1)) != 1:
+            raise ConfigError("risk_limits.json: max_leverage csak 1 lehet (a bot spot, tőkeáttét nélkül)")
+        updates = dict(
+            allowed_symbols=allowed,
+            max_trades_per_day=int(L.get("max_trades_per_day") or 0),
+            max_open_positions=min(s.max_open_positions, int(L.get("max_open_positions") or s.max_open_positions)),
+            risk_per_trade=min(s.risk_per_trade, pct(ps.get("max_risk_per_trade_pct"), s.risk_per_trade)),
+            max_position_pct=min(s.max_position_pct, pct(ps.get("max_position_pct_of_equity"), s.max_position_pct)),
+            daily_loss_limit=min(s.daily_loss_limit, pct(ll.get("max_daily_loss_pct"), s.daily_loss_limit)),
+            weekly_loss_limit=pct(ll.get("max_weekly_loss_pct"), 0.0),
+            kill_drawdown=min(s.kill_drawdown, pct(ll.get("kill_switch_drawdown_pct"), s.kill_drawdown)),
+            fee_rate=max(s.fee_rate, pct(cm.get("assumed_fee_pct_per_side"), s.fee_rate)),
+            slippage=max(s.slippage, pct(cm.get("assumed_slippage_pct"), s.slippage)),
+            min_edge_cost_ratio=float(cm.get("min_expected_edge_vs_cost_ratio") or 0.0),
+            llm_veto_on_error=str(lf.get("default_on_error_or_timeout", "VETO")).upper() == "VETO",
+            demo_min_days=int(de.get("min_days") or 90),
+            demo_min_trades=int(de.get("min_closed_trades") or 30),
+            demo_max_drawdown=pct((de.get("go_live_only_if") or {}).get("max_drawdown_pct_below"), 0.15),
+            limits_version=str(L.get("version", "")),
+            allow_short=False,  # 1x, spot: short nincs
+        )
+        if tfs and not os.environ.get("DECISION_TIMEFRAME"):
+            updates["decision_tf"] = tfs[0]
+            updates["context_tfs"] = list(dict.fromkeys([t for t in s.context_tfs + tfs[1:] if t != tfs[0]]))
+    except (ValueError, TypeError, KeyError) as e:
+        raise ConfigError(f"risk_limits.json hibás: {e}") from e
+    if updates["max_position_pct"] > s.max_exposure_pct:
+        updates["max_position_pct"] = s.max_exposure_pct
+    return replace(s, **updates)
 
 
 def load_settings() -> Settings:
@@ -288,10 +360,10 @@ def load_settings() -> Settings:
         if c not in ("stock", "etf", "future", "forex", "crypto"):
             raise ConfigError(f"ASSET_CLASSES: ismeretlen eszközosztály {c!r}")
 
-    decision_tf = _str("DECISION_TIMEFRAME", "1h")
+    decision_tf = _str("DECISION_TIMEFRAME", "4h")  # a trendkövetés bizonyítékai hosszabb időtávon szólnak
     if decision_tf not in TIMEFRAME_SECONDS:
         raise ConfigError(f"DECISION_TIMEFRAME: lehetséges értékek: {', '.join(TIMEFRAME_SECONDS)}")
-    context_tfs = [t.strip() for t in _str("CONTEXT_TIMEFRAMES", "15m,4h,1d").split(",") if t.strip()]
+    context_tfs = [t.strip() for t in _str("CONTEXT_TIMEFRAMES", "1h,1d").split(",") if t.strip()]
     for t in context_tfs:
         if t not in TIMEFRAME_SECONDS:
             raise ConfigError(f"CONTEXT_TIMEFRAMES: ismeretlen idősík {t!r}")
@@ -390,6 +462,9 @@ def load_settings() -> Settings:
         alpaca_secret=alpaca_secret,
         alpaca_paper=_bool("ALPACA_PAPER", True),
     )
+    s = apply_risk_limits(s, _str("RISK_LIMITS_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                   "knowledge", "risk_limits.json")))
+    s = replace(s, decision_mode=_choice("DECISION_MODE", "filter", ("filter", "ai")))
     if s.allow_short and s.is_live:
         raise ConfigError("ALLOW_SHORT élesben nem támogatott (spot számlán nincs short)")
     if s.max_position_pct > s.max_exposure_pct:

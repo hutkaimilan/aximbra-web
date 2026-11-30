@@ -190,6 +190,18 @@ class Store:
         return self._one(
             "SELECT * FROM positions WHERE status='closed' AND symbol=? ORDER BY closed_at DESC LIMIT 1", (symbol,))
 
+    def entries_since(self, ts: float) -> int:
+        r = self._one("SELECT COUNT(*) AS n FROM positions WHERE opened_at>=?", (ts,))
+        return int(r["n"]) if r else 0
+
+    def closed_since(self, ts: float) -> list[dict]:
+        return self._all("SELECT * FROM positions WHERE status='closed' AND closed_at>=? ORDER BY closed_at", (ts,))
+
+    def events_since(self, ts: float, kind: str | None = None) -> list[dict]:
+        if kind:
+            return self._all("SELECT * FROM events WHERE ts>=? AND kind=? ORDER BY id", (ts, kind))
+        return self._all("SELECT * FROM events WHERE ts>=? ORDER BY id", (ts,))
+
     def realized_pnl_since(self, ts: float) -> float:
         r = self._one("SELECT COALESCE(SUM(pnl),0) AS s FROM positions WHERE status='closed' AND closed_at>=?", (ts,))
         return float(r["s"]) if r else 0.0
