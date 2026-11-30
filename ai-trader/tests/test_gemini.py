@@ -6,7 +6,7 @@ import anthropic
 import httpx
 import pytest
 
-from gemini import GeminiClient, gschema, to_contents
+from gemini import GeminiClient, gschema, pick_models, to_contents
 from llm import LLM, LLMUnavailable
 from search import collect_sources
 from store import Store
@@ -224,3 +224,48 @@ def test_timeout_moves_to_next_model_and_throttle_spaces_calls():
     r = run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
     assert r.model == "m2" and [m for m, _ in seen] == ["m1", "m2"]  # időtúllépésnél a következő modell
     assert seen[1][1] - seen[0][1] >= 0.19  # a hívások közt legalább min_interval telik el
+
+
+def test_pick_models_ranks_stable_first_and_filters():
+    gm = ["generateContent"]
+    items = [{"name": "models/gemini-3.8-flash-preview-09-2026", "supportedGenerationMethods": gm},
+             {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": gm},
+             {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": gm},
+             {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": gm},
+             {"name": "models/gemini-flash-latest", "supportedGenerationMethods": gm},
+             {"name": "models/gemini-3.7-flash-image", "supportedGenerationMethods": gm},
+             {"name": "models/gemini-3.7-flash-tts", "supportedGenerationMethods": gm},
+             {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+             {"name": "models/gemini-3.7-pro", "supportedGenerationMethods": gm},
+             {"name": "models/gemma-3-27b", "supportedGenerationMethods": gm}]
+    assert pick_models(items) == ["gemini-3.7-flash", "gemini-3.5-flash", "gemini-flash-latest", "gemini-3.5-flash-lite",
+                                  "gemini-3.8-flash-preview-09-2026"]
+
+
+def test_auto_discovery_uses_models_list_and_caches():
+    posts, gets = [], []
+
+    def h(req):
+        if req.method == "GET":
+            gets.append(1)
+            return httpx.Response(200, json={"models": [
+                {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]}]})
+        posts.append(str(req.url).split("models/")[1].split(":")[0])
+        return ok([{"text": "jó"}])
+    c = GeminiClient("KEY", None, client=httpx.AsyncClient(transport=httpx.MockTransport(h)))
+    run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
+    run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
+    assert posts == ["gemini-3.7-flash", "gemini-3.7-flash"] and len(gets) == 1  # a lista gyorsítótárazva
+
+
+def test_discovery_failure_falls_back_to_defaults():
+    from gemini import DEFAULT_MODELS
+
+    def h(req):
+        if req.method == "GET":
+            return httpx.Response(500, text="boom")
+        return ok([{"text": "jó"}])
+    c = GeminiClient("KEY", None, client=httpx.AsyncClient(transport=httpx.MockTransport(h)))
+    r = run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
+    assert r.model == DEFAULT_MODELS[0]

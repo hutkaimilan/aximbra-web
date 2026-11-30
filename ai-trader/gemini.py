@@ -142,6 +142,27 @@ def _retry_seconds(body_text: str) -> int:
     return max(5, min(3600, int(float(m.group(1))) + 1)) if m else 60
 
 
+_EXCLUDE = ("tts", "image", "live", "audio", "embedding", "robotics", "computer", "native", "learnlm", "-exp", "thinking-exp")
+
+
+def pick_models(items: list[dict]) -> list[str]:
+    """A models.list válaszból a használható szöveges flash-modellek, jó sorrendben:
+    stabil előbb, mint előzetes (preview); a nem-lite előbb; a legújabb verzió előbb; a "-latest" alias a végén."""
+    names = []
+    for m in items:
+        name = str(m.get("name", "")).removeprefix("models/")
+        if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+            continue
+        if not name.startswith("gemini-") or "flash" not in name or any(x in name for x in _EXCLUDE):
+            continue
+        names.append(name)
+
+    def key(n: str):
+        ver = [int(x) for x in re.findall(r"\d+", n.split("flash")[0])] or [0]
+        return ("preview" in n, "lite" in n, n.endswith("-latest"), [-v for v in ver], n)
+    return sorted(dict.fromkeys(names), key=key)
+
+
 class _Block(SimpleNamespace):
     pass
 
@@ -150,14 +171,36 @@ class GeminiMessages:
     ATTEMPT_TIMEOUT = httpx.Timeout(45.0, connect=10.0)  # egy lassú/túlterhelt modell ne tartsa fel a láncot
     TOTAL_BUDGET_S = 100.0
 
-    def __init__(self, api_key: str, models: list[str], client: httpx.AsyncClient | None = None, min_interval: float = 0.0):
+    def __init__(self, api_key: str, models: list[str] | None, client: httpx.AsyncClient | None = None, min_interval: float = 0.0):
         self.api_key = api_key
-        self.models = models or DEFAULT_MODELS
+        self.models = models or []          # kézzel megadott lánc (GEMINI_MODELS); üres = automatikus felderítés
+        self._auto: list[str] = []
+        self._auto_ts = 0.0
         self.http = client or httpx.AsyncClient(timeout=self.ATTEMPT_TIMEOUT)
         self.last_model: str | None = None
         self.min_interval = min_interval  # az ingyenes sáv percenkénti korlátja miatt a hívások közt minimális szünet
         self._gate = asyncio.Lock()
         self._last_call = 0.0
+
+    async def model_chain(self) -> list[str]:
+        """Kézi lista, különben a kulcshoz tartozó, a Google által ténylegesen kínált modellek (12 óráig gyorsítótárazva)."""
+        if self.models:
+            return self.models
+        if self._auto and time.monotonic() - self._auto_ts < 12 * 3600:
+            return self._auto
+        try:
+            r = await self.http.get(f"{BASE}/models", params={"pageSize": 1000}, headers={"x-goog-api-key": self.api_key}, timeout=20)
+            if r.status_code == 200:
+                chosen = pick_models(r.json().get("models") or [])[:6]
+                if chosen:
+                    self._auto, self._auto_ts = chosen, time.monotonic()
+                    log.info("Gemini modellek felderítve: %s", ", ".join(chosen))
+                    return chosen
+            else:
+                log.warning("Gemini modellista: HTTP %s %s", r.status_code, r.text[:160].replace("\n", " "))
+        except (httpx.HTTPError, ValueError) as e:
+            log.warning("Gemini modellista nem érhető el: %s", type(e).__name__)
+        return self._auto or DEFAULT_MODELS
 
     async def _throttle(self) -> None:
         if self.min_interval <= 0:
@@ -199,7 +242,7 @@ class GeminiMessages:
         last: Exception | None = None
         delays: list[int] = []
         started = time.monotonic()
-        for mdl in self.models:
+        for mdl in await self.model_chain():
             if time.monotonic() - started > self.TOTAL_BUDGET_S and last is not None:
                 break  # a chat/döntés ne várjon percekig a modellláncon
             url = f"{BASE}/models/{mdl}:generateContent"
@@ -222,7 +265,8 @@ class GeminiMessages:
                 last = _error(r.status_code, r.text, req, r.headers)
                 if r.status_code == 429:
                     delays.append(_retry_seconds(r.text))
-                log.warning("Gemini %s: HTTP %s, következő modell", mdl, r.status_code)
+                log.warning("Gemini %s: HTTP %s (%s), következő modell", mdl, r.status_code,
+                            r.text[:200].replace("\n", " "))
                 continue
             raise _error(r.status_code, r.text, req, r.headers)
         if delays:
@@ -281,7 +325,7 @@ class GeminiClient:
 
     def __init__(self, api_key: str, models: list[str] | None = None, client: httpx.AsyncClient | None = None,
                  min_interval: float = 0.0):
-        self.messages = GeminiMessages(api_key, models or DEFAULT_MODELS, client, min_interval)
+        self.messages = GeminiMessages(api_key, models, client, min_interval)
         self.beta = SimpleNamespace(messages=self.messages)
 
     async def close(self) -> None:
