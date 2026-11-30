@@ -108,3 +108,11 @@ def test_chat_relay_to_claude_code_session(settings, monkeypatch):
         assert c.get("/api/relay/next", params={"wait": 0}, headers=RT).json()["messages"] == []  # már megválaszolva
         new = c.get("/api/chat", params={"after": r["id"]}).json()
         assert new[-1]["content"] == "Minden rendben." and new[-1]["meta"]["via"] == "claude-code"
+
+
+def test_no_cache_headers_and_version(settings):
+    with client_for(settings) as c:
+        r = c.get("/")
+        assert "no-store" in r.headers["cache-control"]
+        assert "no-store" in c.get("/sw.js").headers["cache-control"]
+        assert "no-store" in c.get("/api/version").headers["cache-control"] and c.get("/api/version").json()["version"]

@@ -636,7 +636,26 @@ async function boot() {
   timers = [setInterval(() => { if (!document.hidden) refresh(); }, 5000), setInterval(() => { if (!document.hidden) pollEvents(); }, 5000),
     setInterval(() => { if (!document.hidden && tab === "market") loadMarket(); }, 30000)];
 }
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").then(r => r.update()).catch(() => {});
+
+// Mindig a legfrissebb felület: ha új verzió települt, az oldal magától újratölt.
+let loadedVersion = null;
+async function checkVersion() {
+  try {
+    const r = await fetch("/api/version", {cache: "no-store"}); const v = (await r.json()).version;
+    if (loadedVersion === null) loadedVersion = v; else if (v !== loadedVersion) location.reload();
+  } catch (e) { /* hálózati hiba: a következő ellenőrzés újrapróbálja */ }
+}
+checkVersion(); setInterval(checkVersion, 30000);
+// Minden belépéskor (az app előtérbe kerül) azonnal friss chat és friss adatok.
+function onEnter() {
+  if (document.hidden) return;
+  checkVersion();
+  if (!$("#app").classList.contains("hide")) { refresh(); pollEvents(); if (tab === "chat") loadChat(); }
+}
+document.addEventListener("visibilitychange", onEnter);
+window.addEventListener("focus", onEnter);
+window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
 api("/api/state").then(() => boot()).catch(() => showLogin());
 </script>
 </body>

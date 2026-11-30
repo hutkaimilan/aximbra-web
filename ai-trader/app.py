@@ -202,6 +202,22 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
 
     app = FastAPI(title="AI Trader", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+    build_id = (os.environ.get("RAILWAY_DEPLOYMENT_ID") or os.environ.get("RAILWAY_GIT_COMMIT_SHA")
+                or str(int(time.time())))
+
+    @app.middleware("http")
+    async def no_cache(request: Request, call_next):
+        # A telefon ne mentse el az oldalt: minden megnyitás a legfrissebb felületet kapja (és friss adatot).
+        resp = await call_next(request)
+        path = request.url.path
+        if path == "/" or path.startswith("/api/") or path in ("/sw.js", "/manifest.json") or path.endswith(".html"):
+            resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            resp.headers["Pragma"] = "no-cache"
+        return resp
+
+    @app.get("/api/version")
+    async def version():
+        return {"version": build_id}
 
     def need(req: Request, mutating: bool = False):
         if "config_error" in state:
