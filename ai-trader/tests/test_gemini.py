@@ -269,3 +269,30 @@ def test_discovery_failure_falls_back_to_defaults():
     c = GeminiClient("KEY", None, client=httpx.AsyncClient(transport=httpx.MockTransport(h)))
     r = run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
     assert r.model == DEFAULT_MODELS[0]
+
+
+def test_exhausted_models_are_not_hammered_and_fail_fast():
+    posts = []
+
+    def h(req):
+        posts.append(str(req.url).split("models/")[1].split(":")[0])
+        return httpx.Response(429, text='{"error":{"message":"You exceeded your current quota","details":[{"retryDelay":"40s"}]}}')
+    c = client_with(h)
+    with pytest.raises(anthropic.RateLimitError) as e:
+        run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
+    assert posts == ["m1", "m2"] and e.value.response.headers["retry-after"] == "41"
+    with pytest.raises(anthropic.RateLimitError) as e2:  # a pihenő alatt a második hívás nem is megy ki a hálózatra
+        run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
+    assert posts == ["m1", "m2"] and int(e2.value.response.headers["retry-after"]) <= 41
+
+
+def test_frugal_mode_only_with_gemini_without_claude(env):
+    from config import load_settings
+    env.setenv("GEMINI_API_KEY", "k")
+    s = load_settings()
+    assert s.frugal and s.search_minutes == 180 and s.autonomy_hours == 12 and s.decision_heartbeat_minutes == 120
+    env.setenv("SEARCH_MINUTES", "30")
+    assert load_settings().search_minutes == 30      # kézi beállítás felülír
+    env.setenv("ANTHROPIC_API_KEY", "sk-ant-x")
+    s2 = load_settings()
+    assert not s2.frugal and s2.autonomy_hours == 6

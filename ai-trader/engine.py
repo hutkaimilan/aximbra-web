@@ -100,6 +100,7 @@ class Engine:
         self._next_check_ts = 0.0
         self._last_alert: dict[tuple[str, str], tuple[float, str]] = {}
         self._last_equity_snap = 0.0
+        self._last_triage = 0.0
         self._cash_cache: tuple[float, float] = (0.0, 0.0)
         self.heartbeats: dict[str, float] = {}
         self.errors: dict[str, str] = {}
@@ -544,7 +545,10 @@ class Engine:
     # =============================================================================== hírek, keresés
     async def _news_step(self) -> None:
         added = await self.news.fetch_all()
-        urgent = await self.news.triage()
+        urgent = []
+        if time.time() - self._last_triage >= (1200 if self.s.frugal else 0):  # takarékos módban 20 percenként
+            urgent = await self.news.triage()
+            self._last_triage = time.time()
         if added:
             log.info("%s új hír", added)
         for item in urgent[:3]:

@@ -205,6 +205,7 @@ class Settings:
     gemini_key: str
     gemini_models: list[str]
     gemini_min_interval: float
+    frugal: bool
     web_search_tool: str
     # ütemezés
     sentinel_seconds: int
@@ -309,6 +310,11 @@ def load_settings() -> Settings:
             raise ConfigError("Éles módhoz tőzsdei kulcs kell: EXCHANGE_API_KEY/SECRET (kripto) és/vagy "
                               "ALPACA_API_KEY/SECRET (amerikai részvények, ETF-ek)")
 
+    gkey = _gemini_key()
+    has_claude = bool(_str("ANTHROPIC_API_KEY") or _str("ANTHROPIC_AUTH_TOKEN"))
+    provider_choice = _choice("AI_PROVIDER", "auto", ("auto", "anthropic", "gemini"))
+    # Takarékos üzemmód: az ingyenes Gemini-keret kicsi, ezért ritkább AI-hívás (felülírható a változókkal)
+    frugal = bool(gkey) and (provider_choice == "gemini" or (provider_choice == "auto" and not has_claude))
     s = Settings(
         trading_mode=trading_mode,
         control_mode=_choice("CONTROL_MODE", "auto", ("auto", "approve", "manual")),
@@ -322,7 +328,7 @@ def load_settings() -> Settings:
         scan_minutes=_int("SCAN_MINUTES", 60, 0, 1440),
         scan_full_hours=_int("SCAN_FULL_HOURS", 6, 1, 168),
         all_listed=_bool("ALL_LISTED", True),
-        autonomy_hours=_int("AUTONOMY_HOURS", 6, 0, 168),
+        autonomy_hours=_int("AUTONOMY_HOURS", 12 if frugal else 6, 0, 168),
         quote=symbols[0].split("/")[1].split(":")[0],
         decision_tf=decision_tf,
         context_tfs=context_tfs,
@@ -352,17 +358,18 @@ def load_settings() -> Settings:
         ai_daily_budget_usd=_num("AI_DAILY_BUDGET_USD", 8, 0, 1000),
         claude_fallbacks=_bool("CLAUDE_FALLBACKS", True),
         ai_provider=_choice("AI_PROVIDER", "auto", ("auto", "anthropic", "gemini")),
-        gemini_key=_gemini_key(),
+        gemini_key=gkey,
         gemini_models=[m.strip() for m in _str("GEMINI_MODELS").split(",") if m.strip()],
-        gemini_min_interval=_num("GEMINI_MIN_INTERVAL", 6.0, 0, 60),
+        gemini_min_interval=_num("GEMINI_MIN_INTERVAL", 13.0, 0, 120),
+        frugal=frugal,
         web_search_tool=_str("CLAUDE_WEB_SEARCH_TOOL", "web_search_20260209"),
         sentinel_seconds=_int("SENTINEL_SECONDS", 20, 5, 600),
         market_seconds=_int("MARKET_SECONDS", 60, 10, 3600),
         news_seconds=_int("NEWS_SECONDS", 180, 30, 3600),
-        search_minutes=_int("SEARCH_MINUTES", 60, 0, 1440),
+        search_minutes=_int("SEARCH_MINUTES", 180 if frugal else 60, 0, 1440),
         decision_min_gap_minutes=_int("DECISION_MIN_GAP_MINUTES", 10, 1, 1440),
-        decision_max_per_hour=_int("DECISION_MAX_PER_HOUR", 4, 1, 60),
-        decision_heartbeat_minutes=_int("DECISION_HEARTBEAT_MINUTES", 60, 5, 1440),
+        decision_max_per_hour=_int("DECISION_MAX_PER_HOUR", 2 if frugal else 4, 1, 60),
+        decision_heartbeat_minutes=_int("DECISION_HEARTBEAT_MINUTES", 120 if frugal else 60, 5, 1440),
         proposal_ttl_minutes=_int("PROPOSAL_TTL_MINUTES", 30, 1, 1440),
         crash_z=_num("CRASH_Z", 3.5, 1.5, 20),
         crash_drop_pct=_num("CRASH_DROP_PCT", 0.03, 0.005, 0.5),

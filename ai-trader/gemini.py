@@ -176,6 +176,7 @@ class GeminiMessages:
         self.models = models or []          # kézzel megadott lánc (GEMINI_MODELS); üres = automatikus felderítés
         self._auto: list[str] = []
         self._auto_ts = 0.0
+        self._bad_until: dict[str, float] = {}  # modell → mikorig nem próbáljuk (kifogyott keret, túlterhelés)
         self.http = client or httpx.AsyncClient(timeout=self.ATTEMPT_TIMEOUT)
         self.last_model: str | None = None
         self.min_interval = min_interval  # az ingyenes sáv percenkénti korlátja miatt a hívások közt minimális szünet
@@ -241,10 +242,15 @@ class GeminiMessages:
 
         last: Exception | None = None
         delays: list[int] = []
+        waits: list[int] = []
         started = time.monotonic()
         for mdl in await self.model_chain():
             if time.monotonic() - started > self.TOTAL_BUDGET_S and last is not None:
                 break  # a chat/döntés ne várjon percekig a modellláncon
+            rest = self._bad_until.get(mdl, 0) - time.monotonic()
+            if rest > 0:
+                waits.append(int(rest) + 1)  # ezt a modellt nemrég elutasította a Google: kímélet, nem kérdezzük újra
+                continue
             url = f"{BASE}/models/{mdl}:generateContent"
             req = httpx.Request("POST", url)
             await self._throttle()
@@ -252,6 +258,7 @@ class GeminiMessages:
                 r = await self.http.post(url, json=body, headers={"x-goog-api-key": self.api_key}, timeout=self.ATTEMPT_TIMEOUT)
             except httpx.TimeoutException as e:
                 log.warning("Gemini %s: időtúllépés (%s), következő modell", mdl, type(e).__name__)
+                self._bad_until[mdl] = time.monotonic() + 120
                 last = anthropic.APITimeoutError(request=req)
                 continue
             except httpx.HTTPError as e:
@@ -265,14 +272,19 @@ class GeminiMessages:
                 last = _error(r.status_code, r.text, req, r.headers)
                 if r.status_code == 429:
                     delays.append(_retry_seconds(r.text))
+                    self._bad_until[mdl] = time.monotonic() + delays[-1]
+                else:
+                    self._bad_until[mdl] = time.monotonic() + (86400 if r.status_code == 404 else 30)
                 log.warning("Gemini %s: HTTP %s (%s), következő modell", mdl, r.status_code,
-                            r.text[:200].replace("\n", " "))
+                            r.text[:600].replace("\n", " "))
                 continue
             raise _error(r.status_code, r.text, req, r.headers)
-        if delays:
-            resp = httpx.Response(429, request=httpx.Request("POST", BASE), headers={"retry-after": str(min(delays))})
-            raise anthropic.RateLimitError("minden Gemini-modell keretét elhasználtuk", response=resp, body=None)
-        assert last is not None
+        if delays or (waits and last is None):
+            retry = min(delays + waits)
+            resp = httpx.Response(429, request=httpx.Request("POST", BASE), headers={"retry-after": str(max(5, retry))})
+            raise anthropic.RateLimitError("minden elérhető Gemini-modell most kifogyott vagy túlterhelt", response=resp, body=None)
+        if last is None:
+            raise anthropic.APIConnectionError(message="nincs elérhető Gemini-modell", request=httpx.Request("POST", BASE))
         raise last
 
     @staticmethod
