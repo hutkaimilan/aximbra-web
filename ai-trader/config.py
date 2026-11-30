@@ -204,6 +204,7 @@ class Settings:
     ai_provider: str
     gemini_key: str
     gemini_models: list[str]
+    gemini_min_interval: float
     web_search_tool: str
     # ütemezés
     sentinel_seconds: int
@@ -353,6 +354,7 @@ def load_settings() -> Settings:
         ai_provider=_choice("AI_PROVIDER", "auto", ("auto", "anthropic", "gemini")),
         gemini_key=_gemini_key(),
         gemini_models=[m.strip() for m in _str("GEMINI_MODELS").split(",") if m.strip()],
+        gemini_min_interval=_num("GEMINI_MIN_INTERVAL", 6.0, 0, 60),
         web_search_tool=_str("CLAUDE_WEB_SEARCH_TOOL", "web_search_20260209"),
         sentinel_seconds=_int("SENTINEL_SECONDS", 20, 5, 600),
         market_seconds=_int("MARKET_SECONDS", 60, 10, 3600),

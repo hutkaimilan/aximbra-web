@@ -208,3 +208,19 @@ def test_gemini_key_name_variants(env):
     assert load_settings().gemini_key == "k2"          # a "_2" végű név is megfelel
     env.setenv("GEMINI_API_KEY", "k1")
     assert load_settings().gemini_key == "k1"          # a pontos név az elsőbbséget élvezi
+
+
+def test_timeout_moves_to_next_model_and_throttle_spaces_calls():
+    import time as _t
+    seen = []
+
+    def h(req):
+        m = str(req.url).split("models/")[1].split(":")[0]
+        seen.append((m, _t.monotonic()))
+        if m == "m1":
+            raise httpx.ReadTimeout("lassú")
+        return ok([{"text": "jó"}])
+    c = GeminiClient("KEY", ["m1", "m2"], client=httpx.AsyncClient(transport=httpx.MockTransport(h)), min_interval=0.2)
+    r = run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
+    assert r.model == "m2" and [m for m, _ in seen] == ["m1", "m2"]  # időtúllépésnél a következő modell
+    assert seen[1][1] - seen[0][1] >= 0.19  # a hívások közt legalább min_interval telik el

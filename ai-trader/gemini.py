@@ -16,10 +16,12 @@ használ) a webes keresés kimarad; a hírek és a háttérkeresés (search.py) 
 """
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import logging
 import re
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -145,11 +147,26 @@ class _Block(SimpleNamespace):
 
 
 class GeminiMessages:
-    def __init__(self, api_key: str, models: list[str], client: httpx.AsyncClient | None = None):
+    ATTEMPT_TIMEOUT = httpx.Timeout(45.0, connect=10.0)  # egy lassú/túlterhelt modell ne tartsa fel a láncot
+    TOTAL_BUDGET_S = 100.0
+
+    def __init__(self, api_key: str, models: list[str], client: httpx.AsyncClient | None = None, min_interval: float = 0.0):
         self.api_key = api_key
         self.models = models or DEFAULT_MODELS
-        self.http = client or httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0))
+        self.http = client or httpx.AsyncClient(timeout=self.ATTEMPT_TIMEOUT)
         self.last_model: str | None = None
+        self.min_interval = min_interval  # az ingyenes sáv percenkénti korlátja miatt a hívások közt minimális szünet
+        self._gate = asyncio.Lock()
+        self._last_call = 0.0
+
+    async def _throttle(self) -> None:
+        if self.min_interval <= 0:
+            return
+        async with self._gate:
+            wait = self._last_call + self.min_interval - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._last_call = time.monotonic()
 
     async def create(self, *, max_tokens: int = 4096, messages: list, system: Any = None, tools: list | None = None,
                      output_config: dict | None = None, model: str | None = None, **_ignored) -> Any:
@@ -181,15 +198,22 @@ class GeminiMessages:
 
         last: Exception | None = None
         delays: list[int] = []
+        started = time.monotonic()
         for mdl in self.models:
+            if time.monotonic() - started > self.TOTAL_BUDGET_S and last is not None:
+                break  # a chat/döntés ne várjon percekig a modellláncon
             url = f"{BASE}/models/{mdl}:generateContent"
             req = httpx.Request("POST", url)
+            await self._throttle()
             try:
-                r = await self.http.post(url, json=body, headers={"x-goog-api-key": self.api_key})
+                r = await self.http.post(url, json=body, headers={"x-goog-api-key": self.api_key}, timeout=self.ATTEMPT_TIMEOUT)
             except httpx.TimeoutException as e:
-                raise anthropic.APITimeoutError(request=req) from e
+                log.warning("Gemini %s: időtúllépés (%s), következő modell", mdl, type(e).__name__)
+                last = anthropic.APITimeoutError(request=req)
+                continue
             except httpx.HTTPError as e:
-                raise anthropic.APIConnectionError(message=str(e) or "hálózati hiba", request=req) from e
+                log.warning("Gemini %s: hálózati hiba (%s: %s)", mdl, type(e).__name__, str(e)[:120])
+                raise anthropic.APIConnectionError(message=f"{type(e).__name__}: {e}"[:200], request=req) from e
             if r.status_code == 200:
                 self.last_model = mdl
                 return self._parse(r.json(), mdl)
@@ -255,8 +279,9 @@ class GeminiClient:
     """Az AsyncAnthropic helyettesítője: `.messages` és `.beta.messages` ugyanaz a Gemini-hívás."""
     provider = "gemini"
 
-    def __init__(self, api_key: str, models: list[str] | None = None, client: httpx.AsyncClient | None = None):
-        self.messages = GeminiMessages(api_key, models or DEFAULT_MODELS, client)
+    def __init__(self, api_key: str, models: list[str] | None = None, client: httpx.AsyncClient | None = None,
+                 min_interval: float = 0.0):
+        self.messages = GeminiMessages(api_key, models or DEFAULT_MODELS, client, min_interval)
         self.beta = SimpleNamespace(messages=self.messages)
 
     async def close(self) -> None:
