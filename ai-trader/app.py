@@ -5,6 +5,7 @@ Belépés: alapból nincs jelszó. APP_AUTH=on esetén APP_PASSWORD (vagy a napl
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import hashlib
 import hmac
@@ -160,6 +161,14 @@ class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 
 
+class RelayReply(BaseModel):
+    id: int
+    text: str = Field(min_length=1, max_length=20000)
+
+
+RELAY_ONLINE_S = 300  # ennyi ideje kérdezett utoljára a Claude Code munkamenet → "elérhető"
+
+
 def create_app(settings: Settings | None = None, components=None) -> FastAPI:
     state: dict = {}
 
@@ -174,7 +183,8 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
             return
         store, llm, market, broker, engine, chat = components or build(s)
         auth = Auth(store, s.app_password)
-        state.update(s=s, store=store, llm=llm, market=market, broker=broker, engine=engine, chat=chat, auth=auth)
+        state.update(s=s, store=store, llm=llm, market=market, broker=broker, engine=engine, chat=chat, auth=auth,
+                     relay_event=asyncio.Event())
         if s.app_auth and auth.generated:
             log.warning("Belépési jelszó (APP_PASSWORD nincs beállítva): %s", auth.password)
         try:
@@ -456,17 +466,70 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
         return await eng.submit(p, "manual")
 
     @app.get("/api/chat")
-    async def chat_history(req: Request):
+    async def chat_history(req: Request, after: int = 0):
         eng: Engine = need(req)
-        return eng.store.chat_history(60)
+        return eng.store.chat_after(after) if after else eng.store.chat_history(60)
+
+    def relay_token() -> str:
+        return os.environ.get("RELAY_TOKEN", "").strip()
+
+    def relay_online() -> bool:
+        return bool(relay_token()) and time.time() - state.get("relay_last_poll", 0) < RELAY_ONLINE_S
 
     @app.post("/api/chat")
     async def chat(body: ChatIn, req: Request):
-        need(req, True)
+        eng: Engine = need(req, True)
+        if relay_online():
+            # a Claude Code munkamenet figyeli a sort: oda megy, és onnan jön a válasz
+            cid = eng.store.add_chat("user", body.message.strip()[:4000], {"relay": "pending"})
+            state["relay_event"].set()
+            return {"relay": True, "id": cid, "text": None, "proposals": [], "tools": []}
         try:
             return await state["chat"].reply(body.message)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+
+    def relay_auth(req: Request) -> Engine:
+        tok = relay_token()
+        if not tok:
+            raise HTTPException(404, "a relé nincs bekapcsolva (RELAY_TOKEN)")
+        if not hmac.compare_digest(req.headers.get("x-relay-token", ""), tok):
+            raise HTTPException(403, "hibás relé-kulcs")
+        if "config_error" in state:
+            raise HTTPException(503, state["config_error"])
+        return state["engine"]
+
+    @app.get("/api/relay/status")
+    async def relay_status():
+        last = state.get("relay_last_poll", 0)
+        return {"enabled": bool(relay_token()), "online": relay_online(), "last_poll_s": int(time.time() - last) if last else None}
+
+    @app.get("/api/relay/next")
+    async def relay_next(req: Request, wait: int = 50):
+        """Hosszú lekérdezés a Claude Code munkamenetnek: visszaadja a megválaszolatlan üzeneteket (vagy üres listát)."""
+        eng = relay_auth(req)
+        deadline = time.time() + max(0, min(wait, 55))
+        while True:
+            state["relay_last_poll"] = time.time()
+            pending = eng.store.relay_pending()
+            if pending or time.time() >= deadline:
+                break
+            state["relay_event"].clear()
+            try:
+                await asyncio.wait_for(state["relay_event"].wait(), timeout=min(5, max(0.1, deadline - time.time())))
+            except asyncio.TimeoutError:
+                pass
+        hist = [{"role": m["role"], "content": m["content"][:1500]} for m in eng.store.chat_history(12)
+                if not (m.get("meta") or {}).get("relay") == "pending"]
+        return {"messages": [{"id": m["id"], "ts": m["ts"], "content": m["content"]} for m in pending], "history": hist}
+
+    @app.post("/api/relay/reply")
+    async def relay_reply(body: RelayReply, req: Request):
+        eng = relay_auth(req)
+        state["relay_last_poll"] = time.time()
+        eng.store.relay_done(body.id)
+        rid = eng.store.add_chat("assistant", body.text, {"via": "claude-code", "reply_to": body.id})
+        return {"ok": True, "id": rid}
 
     return app
 

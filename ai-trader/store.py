@@ -335,6 +335,17 @@ class Store:
                          (time.time(), role, content[:20000], _dumps(meta) if meta is not None else None))
         return int(cur.lastrowid)
 
+    def chat_after(self, after_id: int) -> list[dict]:
+        return self._all("SELECT * FROM chat WHERE id>? ORDER BY id", (after_id,))
+
+    def relay_pending(self) -> list[dict]:
+        return self._all("SELECT * FROM chat WHERE role='user' AND meta LIKE '%\"relay\":\"pending\"%' ORDER BY id")
+
+    def relay_done(self, chat_id: int) -> bool:
+        cur = self._exec("UPDATE chat SET meta=? WHERE id=? AND meta LIKE '%\"relay\":\"pending\"%'",
+                         (_dumps({"relay": "done"}), chat_id))
+        return cur.rowcount > 0
+
     def chat_history(self, limit: int = 50) -> list[dict]:
         return list(reversed(self._all("SELECT * FROM chat ORDER BY id DESC LIMIT ?", (limit,))))
 

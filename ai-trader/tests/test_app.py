@@ -84,3 +84,27 @@ def test_watchlist_search_and_scan(settings):
         assert "ANT" in sc["discovered"]  # a napi mozgók közül felfedezett új cég
         c.post("/api/watchlist/remove", json={"symbol": "TSLA"}, headers=H)
         assert "TSLA" not in engine.watch_extra()
+
+
+def test_chat_relay_to_claude_code_session(settings, monkeypatch):
+    import threading
+    monkeypatch.setenv("RELAY_TOKEN", "rt-123")
+    comps = build(settings, market=FakeMarket(settings.symbols))
+    comps[1].enabled = False
+    with TestClient(create_app(settings, comps), base_url="https://testserver") as c:
+        c.post("/api/login", json={"password": "titok-123"})
+        assert c.get("/api/relay/status").json()["online"] is False
+        # amíg senki nem figyel, a bot saját chatje válaszol
+        assert "relay" not in c.post("/api/chat", json={"message": "szia"}, headers=H).json()
+        assert c.get("/api/relay/next", params={"wait": 0}).status_code == 403  # kulcs nélkül nem
+        RT = {"X-Relay-Token": "rt-123"}
+        assert c.get("/api/relay/next", params={"wait": 0}, headers=RT).json()["messages"] == []
+        assert c.get("/api/relay/status").json()["online"] is True
+        r = c.post("/api/chat", json={"message": "Mi a helyzet?"}, headers=H).json()
+        assert r["relay"] is True
+        got = c.get("/api/relay/next", params={"wait": 5}, headers=RT).json()["messages"]
+        assert [m["content"] for m in got] == ["Mi a helyzet?"]
+        c.post("/api/relay/reply", json={"id": got[0]["id"], "text": "Minden rendben."}, headers=RT)
+        assert c.get("/api/relay/next", params={"wait": 0}, headers=RT).json()["messages"] == []  # már megválaszolva
+        new = c.get("/api/chat", params={"after": r["id"]}).json()
+        assert new[-1]["content"] == "Minden rendben." and new[-1]["meta"]["via"] == "claude-code"

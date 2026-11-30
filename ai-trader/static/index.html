@@ -178,6 +178,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
 
 <section id="t-chat" class="hide">
   <div class="card chatbox">
+    <div class="row" style="margin-bottom:8px;font-size:12px"><span id="relayDot" class="dot"></span><span id="relayTxt" class="muted"></span></div>
     <div class="msgs" id="msgs"></div>
     <form class="chatin" id="chatForm"><textarea id="chatIn" placeholder="Kérdezz a bottól… (pl. Mit gondolsz most a BTC-ről? / Zárd le az ETH felét.)"></textarea><button class="primary" type="submit" id="chatSend">Küldés</button></form>
   </div>
@@ -535,14 +536,40 @@ async function loadNews() {
   d.feeds.forEach(f => fd.append(el("span", {class: "pill", title: f.error || "", text: `${f.ok ? "●" : "○"} ${f.source}`})));
 }
 
+let lastChatId = 0, relayWaiting = null;
 async function loadChat() {
   const h = await api("/api/chat").catch(() => []), box = $("#msgs"); box.replaceChildren();
-  if (!h.length) box.append(el("div", {class: "msg assistant", text: "Szia! Kérdezz bármit a piacról, a pozíciókról vagy a döntéseimről. Vételt javasolni tudok (te hagyod jóvá), zárni azonnal tudok."}));
-  h.forEach(m => addMsg(m.role, m.content, (m.meta || {}).proposals));
+  if (!h.length) box.append(el("div", {class: "msg assistant", text: "Szia! Kérdezz bármit a piacról, a pozíciókról vagy a döntéseimről."}));
+  h.forEach(m => { addMsg(m.role, m.content, (m.meta || {}).proposals, (m.meta || {}).via); lastChatId = Math.max(lastChatId, m.id); });
+  if (h.some(m => (m.meta || {}).relay === "pending")) showRelayWait();
   box.scrollTop = box.scrollHeight;
+  relayStatus();
 }
-function addMsg(role, text, proposals) {
+async function relayStatus() {
+  const r = await api("/api/relay/status").catch(() => null);
+  $("#relayDot").className = "dot " + (r && r.online ? "ok" : "");
+  $("#relayTxt").textContent = !r || !r.enabled ? "A bot saját AI-ja válaszol." :
+    r.online ? "Claude (a fejlesztő munkamenet) kapcsolódva: az üzeneteid hozzá mennek, ő válaszol." :
+    "Claude munkamenet most nincs kapcsolódva: a bot saját AI-ja válaszol.";
+}
+function showRelayWait() {
+  if (relayWaiting) return;
+  relayWaiting = el("div", {class: "msg assistant muted", text: "Claude-nak továbbítva, a válasza itt jelenik meg…"});
+  $("#msgs").append(relayWaiting); $("#msgs").scrollTop = $("#msgs").scrollHeight;
+}
+async function pollChat() {
+  if (tab !== "chat") return;
+  const news = await api("/api/chat?after=" + lastChatId).catch(() => []);
+  for (const m of news) {
+    lastChatId = Math.max(lastChatId, m.id);
+    if (m.role === "assistant") { if (relayWaiting) { relayWaiting.remove(); relayWaiting = null; } addMsg("assistant", m.content, (m.meta || {}).proposals, (m.meta || {}).via); }
+  }
+  relayStatus();
+}
+setInterval(() => { if (!document.hidden) pollChat(); }, 3000);
+function addMsg(role, text, proposals, via) {
   const m = el("div", {class: "msg " + role, text});
+  if (via === "claude-code") m.prepend(el("div", {class: "muted", style: "font-size:11px;margin-bottom:4px", text: "Claude"}));
   for (const p of proposals || []) if (p.status === "pending") m.append(el("div", {style: "margin-top:8px"},
     el("button", {class: "primary", text: `Jóváhagyás (#${p.id})`, onclick: () => act(`/api/proposals/${p.id}/approve`)}), " ",
     el("button", {text: "Elutasítás", onclick: () => act(`/api/proposals/${p.id}/reject`)})));
@@ -552,7 +579,8 @@ $("#chatForm").addEventListener("submit", async e => {
   e.preventDefault(); const txt = $("#chatIn").value.trim(); if (!txt) return;
   $("#chatIn").value = ""; addMsg("user", txt); $("#chatSend").disabled = true;
   const wait = el("div", {class: "msg assistant muted", text: "Gondolkodom…"}); $("#msgs").append(wait);
-  try { const r = await post("/api/chat", {message: txt}); wait.remove(); addMsg("assistant", r.text, r.proposals); }
+  try { const r = await post("/api/chat", {message: txt}); wait.remove();
+    if (r.relay) { lastChatId = Math.max(lastChatId, r.id); showRelayWait(); } else addMsg("assistant", r.text, r.proposals); }
   catch (err) { wait.textContent = "Hiba: " + err.message; } finally { $("#chatSend").disabled = false; refresh(); }
 });
 $("#chatIn").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chatForm").requestSubmit(); } });
