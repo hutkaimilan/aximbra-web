@@ -104,7 +104,8 @@ class LLM:
         has_creds = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
         self.enabled = enabled and (client is not None or has_creds)
         self.disabled_reason = "" if self.enabled else (
-            "az AI ki van kapcsolva (AI_ENABLED=off)" if not enabled else "nincs ANTHROPIC_API_KEY")
+            "az AI ki van kapcsolva (AI_ENABLED=off)" if not enabled else
+            "nincs AI-kulcs: add meg a Railway-en a GEMINI_API_KEY (ingyenes, aistudio.google.com) vagy az ANTHROPIC_API_KEY változót")
         self.client = client
         self.provider = getattr(client, "provider", "anthropic")
         if self.enabled and self.client is None:

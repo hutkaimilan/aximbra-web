@@ -294,7 +294,7 @@ class Engine:
                                     error="újraindulás küldés közben")
         self._set_focus(self.focus, quiet=True)
         self.store.event("info", "start", f"elindult: {self.s.trading_mode} mód, {self.broker.name}, vezérlés: {self.mode}, "
-                                          f"AI: {'be' if self.llm.enabled else 'ki – ' + self.llm.disabled_reason}")
+                                          f"AI: {self.llm.provider if self.llm.enabled else 'ki – ' + self.llm.disabled_reason}")
         if not self.s.loops:
             return
         loops = [("market", self._market_step, self.s.market_seconds),
