@@ -198,3 +198,13 @@ def test_gzip_error_response_does_not_break_error_mapping():
     with pytest.raises(anthropic.AuthenticationError) as e:
         run(c.messages.create(max_tokens=1000, messages=[{"role": "user", "content": "x"}]))
     assert "API key not valid" in str(e.value)  # a valódi Google-hibaválasz gzip-es: ezt a hibakezelés is kibírja
+
+
+def test_gemini_key_name_variants(env):
+    from config import load_settings
+    env.delenv("GEMINI_API_KEY", raising=False)
+    assert load_settings().gemini_key == ""
+    env.setenv("GEMINI_API_KEY_2", "k2")
+    assert load_settings().gemini_key == "k2"          # a "_2" végű név is megfelel
+    env.setenv("GEMINI_API_KEY", "k1")
+    assert load_settings().gemini_key == "k1"          # a pontos név az elsőbbséget élvezi

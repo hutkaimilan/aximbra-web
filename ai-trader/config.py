@@ -126,6 +126,18 @@ def _watchlist(raw: str) -> list[str]:
     return out
 
 
+def _gemini_key() -> str:
+    """GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3, ... (a Railway/böngésző néha számot fűz a névhez) vagy GOOGLE_API_KEY."""
+    import re
+    names = sorted((n for n in os.environ if re.fullmatch(r"GEMINI_API_KEY(_\d+)?", n)),
+                   key=lambda n: (n != "GEMINI_API_KEY", n))
+    for n in names + ["GOOGLE_API_KEY"]:
+        v = _str(n)
+        if v:
+            return v
+    return ""
+
+
 def _feeds(raw: str) -> list[tuple[str, str]]:
     if not raw:
         return list(DEFAULT_FEEDS)
@@ -339,7 +351,7 @@ def load_settings() -> Settings:
         ai_daily_budget_usd=_num("AI_DAILY_BUDGET_USD", 8, 0, 1000),
         claude_fallbacks=_bool("CLAUDE_FALLBACKS", True),
         ai_provider=_choice("AI_PROVIDER", "auto", ("auto", "anthropic", "gemini")),
-        gemini_key=_str("GEMINI_API_KEY") or _str("GOOGLE_API_KEY"),
+        gemini_key=_gemini_key(),
         gemini_models=[m.strip() for m in _str("GEMINI_MODELS").split(",") if m.strip()],
         web_search_tool=_str("CLAUDE_WEB_SEARCH_TOOL", "web_search_20260209"),
         sentinel_seconds=_int("SENTINEL_SECONDS", 20, 5, 600),
