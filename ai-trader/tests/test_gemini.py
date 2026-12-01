@@ -167,7 +167,15 @@ def test_llm_wrapper_free_cost_and_cooldown(tmp_path):
     llm2 = LLM(Store(str(tmp_path / "g2.db")), True, 1.0, lambda: 0.0, client=c2)
     with pytest.raises(LLMUnavailable):
         run(llm2.create(purpose="chat", model="m", system="s", messages=[{"role": "user", "content": "x"}], max_tokens=500))
-    assert not llm2.available("chat")[0]  # a bot szünetet tart, és a szabályalapú tartalékra vált
+    assert not llm2.available("decision")[0]  # a bot szünetet tart, és a szabályalapú tartalékra vált
+    assert llm2.available("chat")[0]  # a chat mégis megpróbálja: a kliens modellenként tudja, melyik pihen
+    with pytest.raises(LLMUnavailable):  # mind pihen → azonnali jelzés (a chat ekkor adatalapú gyorsválaszt ad)
+        run(llm2.create(purpose="chat", model="m", system="s", messages=[{"role": "user", "content": "x"}], max_tokens=500))
+    for _ in range(6):
+        store2 = llm2.store
+        store2.add_usage("triage", "m", 1, 1, 0, 0, 0, 0.0)
+    llm2.cooldown_until = 0
+    assert not llm2.available("triage")[0] and llm2.available("decision")[0]  # a háttér nem eszi meg a keretet
 
 
 def test_build_picks_gemini_when_only_gemini_key(settings, monkeypatch):

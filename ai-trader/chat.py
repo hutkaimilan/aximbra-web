@@ -91,9 +91,7 @@ class Chat:
             self.store.add_chat("user", message)
             ok, why = self.llm.available("chat")
             if not ok:
-                text = f"Most nem tudok AI-val válaszolni: {why}. A bot közben a szabályok szerint tovább dolgozik."
-                self.store.add_chat("assistant", text, {"error": True})
-                return {"text": text, "proposals": [], "tools": []}
+                return await self._offline(why)
             history = []
             for m in self.store.chat_history(17)[:-1]:
                 if m["role"] in ("user", "assistant") and not (m.get("meta") or {}).get("error"):
@@ -105,11 +103,22 @@ class Chat:
             try:
                 text = await self._loop(msgs, used, proposals)
             except LLMError as e:
-                text = f"Hiba a válasz közben: {e}"
-                self.store.add_chat("assistant", text, {"error": True, "tools": used})
-                return {"text": text, "proposals": proposals, "tools": used}
+                return await self._offline(str(e), proposals, used)
+            except Exception as e:  # bármi más hiba esetén is legyen azonnali, hasznos válasz
+                log.exception("chat hiba")
+                return await self._offline(f"belső hiba ({type(e).__name__})", proposals, used)
             self.store.add_chat("assistant", text or "(nincs szöveges válasz)", {"tools": used, "proposals": proposals})
             return {"text": text, "proposals": proposals, "tools": used}
+
+    async def _offline(self, why: str, proposals: list | None = None, used: list | None = None) -> dict:
+        """AI nélküli, azonnali válasz a bot valódi adataiból: a chat soha nem marad válasz nélkül."""
+        try:
+            text = await offline_reply(self.engine, why)
+        except Exception as e:  # az adatgyűjtés hibája se hagyja válasz nélkül a tulajdonost
+            log.exception("tartalék válasz hiba")
+            text = f"Az AI most nem elérhető ({why}), és az állapotot sem tudtam összeszedni ({type(e).__name__}). A bot fut tovább."
+        self.store.add_chat("assistant", text, {"error": True, "offline": True, "tools": used or []})
+        return {"text": text, "proposals": proposals or [], "tools": used or []}
 
     async def _loop(self, msgs: list, used: list, proposals: list, max_turns: int = 8) -> str:
         for _ in range(max_turns):
@@ -218,6 +227,40 @@ async def e_state(e) -> dict:
                               for x in e.store.proposals("pending", 10)],
         "ai_budget": e.llm.budget_state(),
     }
+
+
+def _usd(x: float) -> str:
+    return f"{x:,.2f}".replace(",", " ") + " USD"
+
+
+async def offline_reply(e, why: str) -> str:
+    st = await e_state(e)
+    lines = [f"Állapot most ({'PAPÍR' if st['trading_mode'] == 'paper' else 'ÉLES'}, {st['control_mode']} mód"
+             f"{', SZÜNETEL' if st['paused'] else ''}{', VÉSZFÉK' if st['halted'] else ''}):",
+             f"• Tőke {_usd(st['equity'])}, ma {st['day_pnl_pct'] * 100:+.2f}%, készpénz {_usd(st['cash'])}"]
+    if st["positions"]:
+        lines.append("• Nyitott pozíciók:")
+        for p in st["positions"]:
+            lines.append(f"  – {p['symbol']} {p['side']}: belépő {p['entry']:g}, most {p['price'] or 0:g}, "
+                         f"P/L {p['pnl']:+.2f} USD, stop {p['stop'] if p['stop'] is not None else '–'}")
+    else:
+        lines.append("• Nincs nyitott pozíció.")
+    d = e.store.last_decision()
+    if d:
+        age = int((time.time() - d["ts"]) / 60)
+        lines.append(f"• Utolsó elemzés {age} perce ({d['source']}): {(d.get('market_view') or '')[:300]}")
+    try:
+        ev = e.evaluation()
+        lines.append(f"• Demó-értékelés: {ev['status']} – {ev['reason']}")
+    except Exception:
+        pass
+    if st["pending_proposals"]:
+        lines.append(f"• Jóváhagyásra vár: {', '.join(x['symbol'] + ' ' + x['action'] for x in st['pending_proposals'])}")
+    lines.append("")
+    lines.append(f"Az AI-gondolkodás most szünetel ({why}), ezért ez a gyorsválasz a bot élő adataiból készült. "
+                 "A bot közben a szabályok és a kockázati limitek szerint tovább kereskedik; írj újra pár perc múlva, "
+                 "és amint az AI-keret visszajön, rendesen válaszolok.")
+    return "\n".join(lines)
 
 
 def _merge_roles(msgs: list[dict]) -> list[dict]:

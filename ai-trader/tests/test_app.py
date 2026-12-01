@@ -116,3 +116,12 @@ def test_no_cache_headers_and_version(settings):
         assert "no-store" in r.headers["cache-control"]
         assert "no-store" in c.get("/sw.js").headers["cache-control"]
         assert "no-store" in c.get("/api/version").headers["cache-control"] and c.get("/api/version").json()["version"]
+
+
+def test_chat_always_answers_instantly_without_ai(settings):
+    comps = build(settings, market=FakeMarket(settings.symbols))
+    comps[1].enabled = False  # nincs AI
+    with TestClient(create_app(settings, comps), base_url="https://testserver") as c:
+        c.post("/api/login", json={"password": "titok-123"})
+        r = c.post("/api/chat", json={"message": "Dolgozz jobban"}, headers=H).json()
+        assert "Tőke" in r["text"] and "élő adataiból" in r["text"], r

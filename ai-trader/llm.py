@@ -42,6 +42,9 @@ FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "cla
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 BACKGROUND_SHARE = 0.75
 ESSENTIAL = {"decision", "chat"}
+# Az ingyenes Gemini napi kérésszáma kicsi: a háttérmunka (hírszűrés, kutatás, önértékelés) ennyi hívás után
+# aznapra leáll, hogy a keret a chatnek és a döntéseknek maradjon.
+GEMINI_BACKGROUND_CALLS = 6
 
 
 class LLMError(Exception):
@@ -134,8 +137,15 @@ class LLM:
     def available(self, purpose: str) -> tuple[bool, str]:
         if not self.enabled:
             return False, self.disabled_reason
-        if time.time() < self.cooldown_until:
+        # A chat Gemininél nem vár a közös szünetre: a kliens modellenként tudja, melyik pihen, és ha mind pihen,
+        # azonnal (hívás nélkül) jelez. Így amint bármelyik modell újra elérhető, a chat azonnal AI-val válaszol.
+        chat_free = purpose == "chat" and self.provider == "gemini"
+        if time.time() < self.cooldown_until and not chat_free:
             return False, f"az AI pihen még {int(self.cooldown_until - time.time())} mp-ig ({self.last_error})"
+        if self.provider == "gemini" and purpose not in ESSENTIAL:
+            bg = sum(r["calls"] for r in self.store.usage_by_purpose(self._day_start()) if r["purpose"] not in ESSENTIAL)
+            if bg >= GEMINI_BACKGROUND_CALLS:
+                return False, "a mai ingyenes AI-keret a chatnek és a döntéseknek van fenntartva"
         spent = self.spent_today()
         limit = self.daily_budget * (1.0 if purpose in ESSENTIAL else BACKGROUND_SHARE)
         if spent >= limit:
