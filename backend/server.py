@@ -1327,6 +1327,64 @@ async def draft_one(email: dict, tone: str = "hivatalos", lang: str = "hu") -> d
     )
 
 
+# --- Axi: a 3D figura a főoldalon, akitől a látogató kérdezhet ---------------
+
+class AxiAsk(BaseModel):
+    question: str
+    lang: str = "hu"
+    # Az előző két kérdés-válasz, hogy a visszakérdezés („és ez mennyi idő?”) értelmes legyen.
+    history: list[dict] = []
+
+    @field_validator("question")
+    @classmethod
+    def _q(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("empty")
+        return v[:400]
+
+
+AXI_SYSTEM = (
+    "Te Axi vagy, az AXIMBRA arca és asszisztense az aximbra.hu főoldalán, egy forgatható 3D figura. "
+    "Az AXIMBRA egy budapesti AI-ügynökség (alapító: Hutkai Milán), amely egyedi AI agenteket épít cégeknek, "
+    "és üzemelteti is őket. Agentek: e-mail rendező, érdeklődő-minősítő, belső admin agent, kutatási monitor, "
+    "ügyfélszolgálati agent, tartalom-agent, webshop-asszisztens, dokumentum-elemző, pénzügyi asszisztens, "
+    "toborzási agent, IT-üzemeltető agent, multi-agent rendszer, NIS2-megfelelési agent, értékesítő agent, "
+    "és telefonos AI-asszisztens, ami magyarul vagy angolul felveszi a hívást és rögzíti az időpontkérést. "
+    "Az első ügyfél bármelyik agentet ingyen kapja, cserébe egy referenciáért. Egy agent beállítása jellemzően "
+    "napok alatt megvan. Az oldalon élő demók vannak (étterem, fogászat, webshop, ügyvédi iroda, e-mail agent). "
+    "Kapcsolat: az oldal Kapcsolat űrlapja vagy aximbra@gmail.com.\n"
+    "SZABÁLYOK: Röviden, barátságosan, tegezve válaszolj (legfeljebb 3 mondat). Konkrét árat soha ne mondj: "
+    "az ár az igénytől függ, ezt egy rövid beszélgetés után mondjuk meg. Ne találj ki ügyfelet, számot, "
+    "határidőt vagy funkciót, ami fent nincs. Ha nem tudod, mondd meg, és ajánld a Kapcsolat űrlapot. "
+    "Témán kívüli kérdésnél egy mondatban udvariasan tereld vissza az AXIMBRA-ra. "
+    "Válaszolj ezen a nyelven: {lang}. Kimenet: egyetlen JSON objektum: {{\"answer\": \"...\"}}"
+)
+
+
+@api_router.post("/axi/ask")
+async def axi_ask(request: Request, body: AxiAsk):
+    lang = body.lang if body.lang in AGENT_LANG_NAMES else "hu"
+    _check_limits(request, request.headers.get("X-Session-Id", "anon"))
+    convo = ""
+    for turn in (body.history or [])[-4:]:
+        q, a = str(turn.get("q", ""))[:400], str(turn.get("a", ""))[:600]
+        if q and a:
+            convo += f"Látogató: {q}\nAxi: {a}\n"
+    user_text = (convo + f"Látogató: {body.question}") if convo else body.question
+    try:
+        raw = await _call_llm(AXI_SYSTEM.format(lang=AGENT_LANG_NAMES[lang]), user_text, 300,
+                              timeout=25.0, temperature=None if _llm_provider() == "gemini" else 0.4)
+        answer = str(_parse_json(raw).get("answer", "")).strip()
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa - a figura ne essen szet egy modellhibatol
+        logger.warning("axi ask failed: %s", type(e).__name__)
+        raise HTTPException(status_code=502, detail="model_error")
+    if not answer:
+        raise HTTPException(status_code=502, detail="model_error")
+    return {"answer": answer[:900]}
+
 
 app.include_router(api_router)
 
