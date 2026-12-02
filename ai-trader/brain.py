@@ -176,7 +176,8 @@ def _hold(sym: str, why: str) -> dict:
             "scenarios": [], "next_check_minutes": 60}
 
 
-def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | None, daily: dict | None = None) -> dict:
+def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | None, daily: dict | None = None,
+                  tp_r: float = 2.5) -> dict:
     """Szabálymag (és a visszateszt alapja): trendkövetés — kitörés emelkedő trendben, napi trendszűrővel,
     előrejelző-szűrővel. A time-series momentum a legjobban igazolt, botba önthető előny (Moskowitz–Ooi–Pedersen)."""
     if not tf:
@@ -211,7 +212,7 @@ def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | N
             stop = sup[0] - 0.2 * atr  # a legközelebbi támasz alá
         d = _hold(sym, "emelkedő trendben kitörés" + (", az előrejelző is megerősíti" if usable(up) else ""))
         d.update({"action": "OPEN_LONG", "confidence": 0.65, "stop_loss": stop,
-                  "take_profit": price + 2.5 * (price - stop), "horizon_hours": 24})
+                  "take_profit": price + tp_r * (price - stop), "horizon_hours": 24})
         return d
     return _hold(sym, "nincs belépési jel")
 
@@ -248,8 +249,10 @@ def load_knowledge(path: str | None = None) -> str:
 
 
 class Brain:
-    def __init__(self, llm: LLM, model: str, effort: str, mode: str = "ai", knowledge: str = "", veto_on_error: bool = True):
+    def __init__(self, llm: LLM, model: str, effort: str, mode: str = "ai", knowledge: str = "", veto_on_error: bool = True,
+                 decision_tf: str = "4h", tp_r: float = 2.5):
         self.llm, self.model, self.effort = llm, model, effort
+        self.decision_tf, self.tp_r = decision_tf, tp_r
         self.mode, self.knowledge, self.veto_on_error = mode, knowledge, veto_on_error
 
     async def decide(self, context: dict, symbols: list[str]) -> tuple[dict, dict]:
@@ -275,7 +278,7 @@ class Brain:
         data = self.rules(context, "szabálymag", symbols)
         entries = [d for d in data["decisions"] if d["action"] in ("OPEN_LONG", "OPEN_SHORT")]
         meta = {"source": "filter", "model": None, "cost_usd": 0.0, "note": "", "verdicts": []}
-        data["market_view"] = "Szabálymag (trendkövetés, 4 órás jel, napi trendszűrő)" + (
+        data["market_view"] = f"Szabálymag (trendkövetés, {self.decision_tf} jel, napi trendszűrő)" + (
             f": {len(entries)} belépési jel, AI-szűrőn át." if entries else ": nincs belépési jel.")
         if not entries:
             return data, meta
@@ -332,7 +335,8 @@ class Brain:
         decisions = []
         for sym in symbols:
             m = context.get("markets", {}).get(sym, {})
-            decisions.append(rule_decision(sym, m.get("tf"), m.get("forecast"), positions.get(sym),
-                                           (m.get("context") or {}).get("1d")))
+            # napi trendszűrő: napi döntési idősíknál maga a döntési idősík a napi
+            daily = (m.get("context") or {}).get("1d") or (m.get("tf") if self.decision_tf == "1d" else None)
+            decisions.append(rule_decision(sym, m.get("tf"), m.get("forecast"), positions.get(sym), daily, self.tp_r))
         return {"market_view": f"Szabályalapú döntés ({why}).", "risk_regime": "normal",
                 "decisions": decisions, "lessons": [], "focus_requests": [], "generated_at": time.time()}

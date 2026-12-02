@@ -237,6 +237,9 @@ class Settings:
     alpaca_key: str = ""
     alpaca_secret: str = ""
     alpaca_paper: bool = True
+    # kilépés: fix célár helyett követő stop (a visszateszt szerint a nyerők futni hagyása hozza a profitot)
+    take_profit_r: float = 20.0   # a célár a kockázat ennyiszerese: 20R = gyakorlatilag nincs fix cél
+    breakeven_atr: float = 4.0    # ennyi ATR nyereségnél kerül a stop nullszaldóra
     # a chat külön AI-ja (alapból kulcs nélküli, ingyenes, OpenAI-kompatibilis végpont), hogy a Gemini-keret a döntéseké maradjon
     chat_ai: bool = True
     chat_ai_url: str = "https://text.pollinations.ai/openai"
@@ -365,10 +368,10 @@ def load_settings() -> Settings:
         if c not in ("stock", "etf", "future", "forex", "crypto"):
             raise ConfigError(f"ASSET_CLASSES: ismeretlen eszközosztály {c!r}")
 
-    decision_tf = _str("DECISION_TIMEFRAME", "4h")  # a trendkövetés bizonyítékai hosszabb időtávon szólnak
+    decision_tf = _str("DECISION_TIMEFRAME", "1d")  # a trendkövetés bizonyítékai hosszabb időtávon szólnak
     if decision_tf not in TIMEFRAME_SECONDS:
         raise ConfigError(f"DECISION_TIMEFRAME: lehetséges értékek: {', '.join(TIMEFRAME_SECONDS)}")
-    context_tfs = [t.strip() for t in _str("CONTEXT_TIMEFRAMES", "1h,1d").split(",") if t.strip()]
+    context_tfs = [t.strip() for t in _str("CONTEXT_TIMEFRAMES", "4h,1h").split(",") if t.strip()]
     for t in context_tfs:
         if t not in TIMEFRAME_SECONDS:
             raise ConfigError(f"CONTEXT_TIMEFRAMES: ismeretlen idősík {t!r}")
@@ -411,9 +414,9 @@ def load_settings() -> Settings:
         context_tfs=context_tfs,
         allow_short=_bool("ALLOW_SHORT", False),
         paper_start_equity=_num("PAPER_START_EQUITY", 10_000, 100, 100_000_000),
-        risk_per_trade=_num("RISK_PER_TRADE", 0.01, 0.001, 0.05),
+        risk_per_trade=_num("RISK_PER_TRADE", 0.02, 0.001, 0.05),
         max_position_pct=_num("MAX_POSITION_PCT", 0.25, 0.01, 1.0),
-        max_open_positions=_int("MAX_OPEN_POSITIONS", 3, 1, 20),
+        max_open_positions=_int("MAX_OPEN_POSITIONS", 5, 1, 20),
         max_exposure_pct=_num("MAX_EXPOSURE_PCT", 0.8, 0.05, 1.0),
         daily_loss_limit=_num("DAILY_LOSS_LIMIT", 0.03, 0.005, 0.2),
         kill_drawdown=_num("KILL_DRAWDOWN", 0.15, 0.02, 0.5),
@@ -422,7 +425,7 @@ def load_settings() -> Settings:
         min_reward_risk=_num("MIN_REWARD_RISK", 1.3, 0.5, 10),
         fee_rate=_num("FEE_RATE", 0.001, 0, 0.01),
         slippage=_num("SLIPPAGE_RATE", 0.0005, 0, 0.02),
-        trail_atr=_num("TRAIL_ATR", 2.5, 0.5, 10),
+        trail_atr=_num("TRAIL_ATR", 4.0, 0.5, 10),
         emergency_exit=_bool("EMERGENCY_EXIT", True),
         loss_cooldown_bars=_int("LOSS_COOLDOWN_BARS", 2, 0, 100),
         ai_enabled=_bool("AI_ENABLED", True),
@@ -458,6 +461,8 @@ def load_settings() -> Settings:
         app_password=_str("APP_PASSWORD"),
         app_auth=_bool("APP_AUTH", False),
         chat_ai=_bool("CHAT_AI", True),
+        take_profit_r=_num("TAKE_PROFIT_R", 20.0, 1.0, 100.0),
+        breakeven_atr=_num("BREAKEVEN_ATR", _num("TRAIL_ATR", 4.0, 0.5, 10), 0.5, 20),
         chat_ai_url=_str("CHAT_AI_URL", "https://text.pollinations.ai/openai"),
         chat_ai_model=_str("CHAT_AI_MODEL", "openai"),
         chat_ai_key=_str("CHAT_AI_KEY") or _str("POLLINATIONS_TOKEN"),

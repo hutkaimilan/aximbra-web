@@ -24,12 +24,12 @@ def fsettings(env):
 
 def test_limits_file_is_the_ceiling(fsettings, env):
     s = fsettings
-    assert s.allowed_symbols == ["BTC/USDT", "ETH/USDT"] and s.decision_tf == "4h" and "1d" in s.context_tfs
-    assert (s.max_open_positions, s.max_trades_per_day, s.weekly_loss_limit, s.min_edge_cost_ratio) == (2, 3, 0.06, 3.0)
+    assert s.allowed_symbols == [] and s.decision_tf == "1d" and "4h" in s.context_tfs  # minden piac, napi jel
+    assert (s.max_open_positions, s.max_trades_per_day, s.weekly_loss_limit, s.min_edge_cost_ratio) == (5, 5, 0.06, 3.0)
     env.setenv("RISK_PER_TRADE", "0.05")       # a környezeti változó nem emelheti a plafon fölé
     env.setenv("MAX_OPEN_POSITIONS", "10")
     s2 = load_settings()
-    assert s2.risk_per_trade == 0.01 and s2.max_open_positions == 2
+    assert s2.risk_per_trade == 0.02 and s2.max_open_positions == 5
     env.setenv("RISK_PER_TRADE", "0.005")      # szigorítani lehet
     assert load_settings().risk_per_trade == 0.005
     assert exchange_symbol("BTCUSDT") == "BTC/USDT" and exchange_symbol("TSLA") == "TSLA"
@@ -51,8 +51,7 @@ def _pf(**kw):
 
 
 @pytest.mark.parametrize("p,pf,why", [
-    ({"symbol": "TSLA"}, {}, "engedélyezett"),
-    ({}, {"entries_today": 3}, "napi kötéskorlát"),
+    ({}, {"entries_today": 5}, "napi kötéskorlát"),
     ({}, {"equity": 9_300, "day_start_equity": 9_300}, "heti"),
     ({"take_profit": 100.5, "src": "manual"}, {}, "költségek"),  # kézi: az R/R-szabály nem fut, a költségkorlát igen
 ])
@@ -151,3 +150,11 @@ def test_engine_filter_mode_end_to_end(fsettings):
         assert "Napi összesítő" in rep and "BTC megtartása" in rep
         await eng.stop()
     run(go())
+
+
+def test_allowed_list_still_enforced_when_set(fsettings):
+    import dataclasses
+    g = RiskGate(dataclasses.replace(fsettings, allowed_symbols=["BTC/USDT"]))
+    v = g.check_entry({"symbol": "TSLA", "action": "OPEN_LONG", "confidence": 0.9, "stop_loss": 98, "take_profit": 106},
+                      _pf(), MarketInfo(100, time.time(), 1.0), "ai")
+    assert not v.ok and "engedélyezett" in v.reason

@@ -1,18 +1,21 @@
 {
   "_megjegyzes": "Kemény kockázati limitek. A kockázati modul olvassa, az LLM nem írhatja felül. Bármelyik limit sérül -> a bot nem nyit új pozíciót, és Telegramon riaszt.",
-  "version": "2026-12-01",
+  "version": "2026-12-02",
   "mode": "demo",
-  "allowed_symbols": ["BTCUSDT", "ETHUSDT"],
-  "signal_timeframes": ["4h", "1d"],
+  "allowed_symbols": [],
+  "signal_timeframes": [
+    "1d",
+    "4h"
+  ],
   "monitor_interval_minutes": 5,
-  "max_trades_per_day": 3,
-  "max_open_positions": 2,
+  "max_trades_per_day": 5,
+  "max_open_positions": 5,
   "max_leverage": 1,
   "order_type": "limit",
   "position_sizing": {
     "method": "atr_volatility",
     "atr_period": 20,
-    "max_risk_per_trade_pct": 1.0,
+    "max_risk_per_trade_pct": 2.0,
     "kelly_fraction_cap": 0.25,
     "max_position_pct_of_equity": 25.0
   },
@@ -43,5 +46,6 @@
       "max_drawdown_pct_below": 15.0
     },
     "_megjegyzes": "Ha bármelyik feltétel nem teljesül: nincs éles pénz, újratervezés."
-  }
+  },
+  "_valtozas": "2026-12-02: a tulajdonos nagyobb profitot kért. 15 részvényen visszatesztelve a napi jel, fix célár nélkül, 4×ATR követő stoppal 13/15 nyereséges volt (a 4 órás, 2,5R célárú változat 3/15). Ezért: minden piac (részvény, ETF, áru, deviza, kripto), napi jel, 2% kockázat/kötés, legfeljebb 5 pozíció."
 }

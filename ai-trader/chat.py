@@ -331,7 +331,8 @@ def strategy_text(e) -> str:
     s = e.s
     allowed = ", ".join(s.allowed_symbols) if s.allowed_symbols else "a fókuszlista bármelyik instrumentuma"
     return (
-        f"BELÉPÉS (csak vétel/long, {s.decision_tf}-s gyertyák alapján). Mind kell:\n"
+        f"BELÉPÉS (csak vétel/long, {s.decision_tf}-s gyertyák alapján, minden piacon: részvény, ETF, áru, deviza, kripto). "
+        "Mind kell:\n"
         f"1) Az instrumentum engedélyezett új belépésre: {allowed}.\n"
         "2) A napi trend nem lefelé mutat: az ár a 200 napos mozgóátlag (EMA200) felett van.\n"
         f"3) A {s.decision_tf}-s trend emelkedő: a mozgóátlagok felfelé rendezettek, és az ár az EMA50 felett van.\n"
@@ -345,8 +346,9 @@ def strategy_text(e) -> str:
         f"a várható nyereség legalább a költségek {s.min_edge_cost_ratio:g}-szorosa.\n"
         "KILÉPÉS:\n"
         "• Stop-loss: a belépő alatt 2×ATR-rel (vagy közvetlenül a legközelebbi támasz alatt).\n"
-        "• Célár: a kockázat 2,5-szerese a belépő felett.\n"
-        "• 1,5×ATR nyereségnél a stop nullszaldóra kerül; 2×ATR nyereség után követő stop: "
+        f"• Nincs szűk fix célár (csak {s.take_profit_r:g}R-nél): a nyerő pozíciót futni hagyja, mert a visszateszt szerint "
+        "a profitot a nagy trendek hozzák.\n"
+        f"• {s.breakeven_atr:g}×ATR nyereségnél a stop nullszaldóra kerül; 2×ATR nyereség után követő stop: "
         f"a csúcs alatt {s.trail_atr:g}×ATR-rel húzza maga után.\n"
         "• Idő előtti zárás: trendforduló (csökkenő trend, ár az EMA50 alatt) vagy megugrik a zuhanás-valószínűség.\n"
         "• A villámriasztó percenként figyel: hirtelen zuhanásnál azonnal zárhat.\n"

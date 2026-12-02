@@ -74,7 +74,8 @@ class Engine:
         self.news = news or NewsWatcher(store, llm, s.feeds, self.universe.keywords, s.model_triage, s.effort_triage)
         self.researcher = researcher or WebResearcher(store, llm, s.model_chat, s.web_search_tool, lambda: self.focus)
         self.brain = brain or Brain(llm, s.model_decision, s.effort_decision, mode=s.decision_mode,
-                                    knowledge=load_knowledge(), veto_on_error=s.llm_veto_on_error)
+                                    knowledge=load_knowledge(), veto_on_error=s.llm_veto_on_error,
+                                    decision_tf=s.decision_tf, tp_r=s.take_profit_r)
         self.playbook = Playbook(store, s)
         self.risk = RiskGate(s, overrides=self.playbook.values)
         self.autonomy = Autonomy(self)
@@ -575,13 +576,13 @@ class Engine:
             entry = pos["entry_price"]
             new_stop = None
             if long:
-                if hw - entry >= 1.5 * atr and stop < entry:
+                if hw - entry >= self.s.breakeven_atr * atr and stop < entry:
                     new_stop = entry * (1 + 2 * self.s.fee_rate)  # nullszaldó
                 trail = hw - self.s.trail_atr * atr
                 if hw - entry >= 2 * atr and trail > max(stop, new_stop or 0) + 0.25 * atr:
                     new_stop = trail
             else:
-                if entry - lw >= 1.5 * atr and stop > entry:
+                if entry - lw >= self.s.breakeven_atr * atr and stop > entry:
                     new_stop = entry * (1 - 2 * self.s.fee_rate)
                 trail = lw + self.s.trail_atr * atr
                 if entry - lw >= 2 * atr and trail < min(stop, new_stop or float("inf")) - 0.25 * atr:

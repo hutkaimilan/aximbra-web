@@ -64,7 +64,7 @@ def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25,
             cut = [r for r in daily_rows if r[0] + 86_400_000 <= rows[i][0] + 1]  # csak lezárt napi gyertyák (nincs előretekintés)
             if len(cut) >= 60:
                 daily = analyze(cut[-250:])
-        d = rule_decision("X", tf, fc, {"side": "long"} if pos else None, daily)
+        d = rule_decision("X", tf, fc, {"side": "long"} if pos else None, daily, tp_mult)
         nxt_open = rows[i + 1][1]
         if pos and d["action"] == "CLOSE":
             px = nxt_open * (1 - slip)
