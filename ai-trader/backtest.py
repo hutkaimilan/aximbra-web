@@ -25,7 +25,8 @@ FC_BARS = 3000  # az előrejelző tanulóablaka (egyezik az engine HISTORY_BARS 
 
 def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25, fee: float = 0.001,
              slip: float = 0.0005, trail_atr: float = 2.5, retrain_every: int = 24,
-             daily_rows: list[list[float]] | None = None, start_at: int | None = None) -> dict:
+             daily_rows: list[list[float]] | None = None, start_at: int | None = None,
+             tp_mult: float = 2.5, breakeven_atr: float = 1.5) -> dict:
     fc_model = make_forecaster()
     equity, cash = 10_000.0, 10_000.0
     pos = None
@@ -53,7 +54,7 @@ def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25,
             fc, fc_at = fc_model.predict(rows[max(0, i - FC_BARS + 1):i + 1]), i  # mint élesben: hosszú tanulóablak
         if pos:
             atr = tf["atr"]
-            if pos["hw"] - pos["entry"] >= 1.5 * atr and pos["stop"] < pos["entry"]:
+            if pos["hw"] - pos["entry"] >= breakeven_atr * atr and pos["stop"] < pos["entry"]:
                 pos["stop"] = pos["entry"] * (1 + 2 * fee)
             trail = pos["hw"] - trail_atr * atr
             if pos["hw"] - pos["entry"] >= 2 * atr and trail > pos["stop"]:
@@ -78,7 +79,7 @@ def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25,
                 notional = min(equity * risk / dist * entry, equity * max_pos, cash / (1 + fee))
                 qty = notional / entry
                 cash -= notional * (1 + fee)
-                pos = {"qty": qty, "entry": entry, "stop": d["stop_loss"], "tp": entry + 2.5 * dist, "hw": entry,
+                pos = {"qty": qty, "entry": entry, "stop": d["stop_loss"], "tp": entry + tp_mult * dist, "hw": entry,
                        "risk": qty * dist, "i": i}
         equity = cash + (pos["qty"] * c if pos else 0)
         curve.append(equity)
