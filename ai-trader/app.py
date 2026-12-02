@@ -74,7 +74,13 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
             broker = PaperBroker(store, s.paper_start_equity, s.fee_rate, s.slippage)
     notifier = Notifier(s.telegram_token, s.telegram_chat_id, s.ntfy_topic)
     engine = Engine(s, store, market, broker, llm, notifier)
-    chat = Chat(engine, llm, s.model_chat, s.effort_chat, engine.researcher.tool(3))
+    chat_llm = None
+    if s.chat_ai:
+        from openai_compat import CompatClient
+        chat_llm = LLM(store, True, s.ai_daily_budget_usd, day_start, fallbacks=False,
+                       client=CompatClient(s.chat_ai_url, s.chat_ai_model, s.chat_ai_key))
+    chat = Chat(engine, llm, s.model_chat, s.effort_chat, engine.researcher.tool(3),
+                chat_llm=chat_llm, chat_model=s.chat_ai_model)
     return store, llm, market, broker, engine, chat
 
 
@@ -214,6 +220,28 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
             resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             resp.headers["Pragma"] = "no-cache"
         return resp
+
+    @app.get("/api/ai/check")
+    async def ai_check():
+        """A chat AI-láncának élő ellenőrzése egy apró kéréssel (nem kerül a chat előzményei közé)."""
+        out = []
+        if "chat" not in state:
+            raise HTTPException(503, "a bot még indul")
+        for llm_i, model in state["chat"].chain:
+            ok, why = llm_i.available("chat")
+            row = {"provider": llm_i.provider, "available": ok, "why": why}
+            if ok:
+                t0 = time.time()
+                try:
+                    res = await llm_i.create(purpose="chat", model=model, system="Válaszolj egy szóval.",
+                                             messages=[{"role": "user", "content": "Mondd: rendben"}], max_tokens=64)
+                    row.update(ok=True, answer=res.text[:80], seconds=round(time.time() - t0, 1))
+                except Exception as e:
+                    row.update(ok=False, error=str(e)[:200], seconds=round(time.time() - t0, 1))
+            out.append(row)
+            if row.get("ok"):
+                break  # elég az első működő: a többit nem terheljük
+        return {"chain": out}
 
     @app.get("/api/version")
     async def version():

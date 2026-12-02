@@ -216,7 +216,7 @@ class LLM:
                     raise LLMUnavailable("nem érem el a Claude-ot (hálózat)") from e
 
                 served = getattr(resp, "model", model) or model
-                cost, u = estimate_cost(served, resp.usage, free=self.provider == "gemini")
+                cost, u = estimate_cost(served, resp.usage, free=self.provider in ("gemini", "pollinations"))
                 total_cost += cost
                 self.store.add_usage(purpose, served, u["input"], u["output"], u["cache_read"], u["cache_write"],
                                      u["web_searches"], cost)

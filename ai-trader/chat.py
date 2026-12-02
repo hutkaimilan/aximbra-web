@@ -8,8 +8,10 @@ pozíciót nyitni.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
+import re
 import time
 
 from llm import LLM, LLMError
@@ -17,7 +19,7 @@ from universe import normalize
 
 log = logging.getLogger("chat")
 
-SYSTEM = """Te az AI Trader vagy: egy 0–24-ben futó, Claude-alapú kereskedőbot, aki most a tulajdonosával beszél.
+SYSTEM = """Te az AI Trader vagy: egy 0–24-ben futó, AI-vezérelt kereskedőbot, aki most a tulajdonosával beszél.
 Minden piacon dolgozol: részvények (bármely tőzsdei cég), ETF-ek, határidős áruk (arany, olaj, ...), devizák, kripto.
 Magyarul válaszolj, tömören és őszintén.
 
@@ -35,7 +37,27 @@ Magyarul válaszolj, tömören és őszintén.
   gombnyomással hajtható végre; mondd el neki, hogy ott tudja jóváhagyni, és mi a terv (méret, stop, cél).
 - Zárást, csökkentést, szüneteltetést azonnal végrehajthatsz, ha a tulajdonos kéri.
 - Az auto módot és a folytatást csak a tulajdonos kapcsolhatja be a felületen; ezt mondd meg neki, ha kéri.
-- Ha arra kér, hogy elemezz most, a run_analysis eszközzel indíts egy teljes döntési kört."""
+- Ha arra kér, hogy elemezz most, a run_analysis eszközzel indíts egy teljes döntési kört.
+
+A válasz módja (ez a legfontosabb):
+- Minden kérdés előtt kapsz egy ÉLŐ ADATOK blokkot a bot rendszeréből (állapot, pozíciók, utolsó elemzés, hírek,
+  szkenner, a STRATÉGIA pontos szabályai). Ez friss és pontos. Ha a kérdés megválaszolható belőle, azonnal ebből
+  válaszolj, eszköz nélkül.
+- Pontosan arra válaszolj, amit kérdeztek, már az első mondatban. Ne sorolj fel állapotot, ha nem azt kérdezték.
+- Ha a bot működéséről kérdeznek (mi alapján lép be vagy ki, miért nem kereskedik, mennyit kockáztat), a STRATÉGIA
+  rész alapján, konkrét számokkal, érthetően válaszolj.
+- Általános kérdésre (fogalom, piac, cég, gazdaság) is válaszolj a tudásodból, mint egy tapasztalt kereskedő.
+  Ha egy konkrét instrumentum friss adata kell, használd a get_market / search_instrument / get_news eszközt.
+- Soha ne találj ki számot vagy eseményt. Ha valamit nem tudsz, mondd ki egy mondatban, és mondd meg, mit tudsz helyette."""
+
+# Mellékhatással járó eszközök: ha ezek közül valamelyik már lefutott, egy másik AI-val nem kezdjük újra a kört
+# (különben dupla javaslat vagy dupla zárás lehetne).
+# Kis keretű (ingyenes) AI-nak csak a legszükségesebb eszközök mennek; a többi adat az ÉLŐ ADATOK blokkban van.
+COMPACT_TOOLS = {"get_market", "search_instrument", "get_news", "run_analysis", "propose_trade", "close_position",
+                 "pause_trading"}
+SIDE_EFFECTS = {"propose_trade", "close_position", "set_control_mode", "pause_trading", "run_analysis", "run_self_review"}
+STRATEGY_RE = re.compile(r"alapj|belép|kilép|stratég|szabály|hogyan (döntesz|kereskedsz|működsz)|mikor (veszel|adsz|zársz)|"
+                         r"miért nem (kereskedsz|veszel|nyitsz)|stop|kockázat", re.I)
 
 
 def _tool(name: str, desc: str, props: dict, required: list[str] | None = None) -> dict:
@@ -48,8 +70,17 @@ NUM_OR_NULL = {"anyOf": [{"type": "number"}, {"type": "null"}]}
 
 
 class Chat:
-    def __init__(self, engine, llm: LLM, model: str, effort: str, web_tool: dict):
+    def __init__(self, engine, llm: LLM, model: str, effort: str, web_tool: dict,
+                 chat_llm: LLM | None = None, chat_model: str = "openai"):
         self.engine, self.llm, self.model, self.effort = engine, llm, model, effort
+        # AI-lánc a chathez: fizetős Claude-kulcs mellett a Claude az első; különben a kulcs nélküli chat-AI, mert az
+        # ingyenes Gemini-keret (napi ~20 kérés/modell) a kereskedési döntéseké. Ha az első nem megy, jön a következő.
+        self.chain: list[tuple[LLM, str]] = [(llm, model)]
+        if chat_llm is not None:
+            if llm.enabled and llm.provider == "anthropic":
+                self.chain.append((chat_llm, chat_model))
+            else:
+                self.chain.insert(0, (chat_llm, chat_model))
         self.store = engine.store
         self._lock = asyncio.Lock()
         from brain import load_knowledge
@@ -89,41 +120,64 @@ class Chat:
             raise ValueError("üres üzenet")
         async with self._lock:
             self.store.add_chat("user", message)
-            ok, why = self.llm.available("chat")
-            if not ok:
-                return await self._offline(why)
             history = []
             for m in self.store.chat_history(17)[:-1]:
                 if m["role"] in ("user", "assistant") and not (m.get("meta") or {}).get("error"):
                     history.append({"role": m["role"], "content": m["content"]})
             while history and history[0]["role"] != "user":
                 history.pop(0)
-            msgs = _merge_roles(history + [{"role": "user", "content": message}])
-            used, proposals = [], []
             try:
-                text = await self._loop(msgs, used, proposals)
-            except LLMError as e:
-                return await self._offline(str(e), proposals, used)
-            except Exception as e:  # bármi más hiba esetén is legyen azonnali, hasznos válasz
-                log.exception("chat hiba")
-                return await self._offline(f"belső hiba ({type(e).__name__})", proposals, used)
-            self.store.add_chat("assistant", text or "(nincs szöveges válasz)", {"tools": used, "proposals": proposals})
-            return {"text": text, "proposals": proposals, "tools": used}
+                ctx = await live_context(self.engine)
+            except Exception:  # az élő adat hiánya ne akadályozza a választ
+                log.exception("élő adatok összeállítása")
+                ctx = "(az élő adatok most nem érhetők el; használd az eszközöket)"
+            prompt = f"[ÉLŐ ADATOK a bot rendszeréből, most]\n{ctx}\n\n[A TULAJDONOS KÉRDÉSE]\n{message}"
+            msgs = _merge_roles(history + [{"role": "user", "content": prompt}])
+            used, proposals, errors = [], [], []
+            for llm, model in self.chain:
+                ok, why = llm.available("chat")
+                if not ok:
+                    errors.append(why)
+                    continue
+                step_used: list = []
+                try:
+                    text = await self._loop(msgs, step_used, proposals, llm=llm, model=model)
+                except Exception as e:  # LLM-hiba vagy bármi más: a következő AI jön, végül az adatalapú válasz
+                    if not isinstance(e, LLMError):
+                        log.exception("chat hiba (%s)", llm.provider)
+                    errors.append(f"{llm.provider}: {e}")
+                    used += step_used
+                    if SIDE_EFFECTS & set(step_used):
+                        break
+                    continue
+                used += step_used
+                if not (text or "").strip():
+                    errors.append(f"{llm.provider}: üres válasz")
+                    continue
+                self.store.add_chat("assistant", text, {"tools": used, "proposals": proposals, "ai": llm.provider})
+                return {"text": text, "proposals": proposals, "tools": used}
+            return await self._offline("; ".join(errors[-2:]) or "nincs elérhető AI", proposals, used, message)
 
-    async def _offline(self, why: str, proposals: list | None = None, used: list | None = None) -> dict:
+    async def _offline(self, why: str, proposals: list | None = None, used: list | None = None, message: str = "") -> dict:
         """AI nélküli, azonnali válasz a bot valódi adataiból: a chat soha nem marad válasz nélkül."""
+        log.warning("chat AI nélkül: %s", why)
         try:
-            text = await offline_reply(self.engine, why)
+            text = await offline_reply(self.engine, why, message)
         except Exception as e:  # az adatgyűjtés hibája se hagyja válasz nélkül a tulajdonost
             log.exception("tartalék válasz hiba")
             text = f"Az AI most nem elérhető ({why}), és az állapotot sem tudtam összeszedni ({type(e).__name__}). A bot fut tovább."
         self.store.add_chat("assistant", text, {"error": True, "offline": True, "tools": used or []})
         return {"text": text, "proposals": proposals or [], "tools": used or []}
 
-    async def _loop(self, msgs: list, used: list, proposals: list, max_turns: int = 8) -> str:
+    async def _loop(self, msgs: list, used: list, proposals: list, max_turns: int = 8,
+                    llm: LLM | None = None, model: str | None = None) -> str:
+        llm, model = llm or self.llm, model or self.model
+        compact = bool(getattr(llm.client, "compact", False))
+        system = SYSTEM if compact else self.system
+        tools = [t for t in self.tools if t.get("name") in COMPACT_TOOLS] if compact else self.tools
         for _ in range(max_turns):
-            res = await self.llm.create(purpose="chat", model=self.model, system=self.system, messages=msgs,
-                                        max_tokens=8000, effort=self.effort, tools=self.tools)
+            res = await llm.create(purpose="chat", model=model, system=system, messages=msgs,
+                                   max_tokens=8000, effort=self.effort, tools=tools)
             resp = res.response
             calls = [b for b in resp.content if getattr(b, "type", "") == "tool_use"]
             if resp.stop_reason != "tool_use" or not calls:
@@ -233,7 +287,91 @@ def _usd(x: float) -> str:
     return f"{x:,.2f}".replace(",", " ") + " USD"
 
 
-async def offline_reply(e, why: str) -> str:
+def strategy_text(e) -> str:
+    """A bot tényleges be- és kilépési szabályai, a beállításokból (a kódban futó logika leírása)."""
+    s = e.s
+    allowed = ", ".join(s.allowed_symbols) if s.allowed_symbols else "a fókuszlista bármelyik instrumentuma"
+    return (
+        f"BELÉPÉS (csak vétel/long, {s.decision_tf}-s gyertyák alapján). Mind kell:\n"
+        f"1) Az instrumentum engedélyezett új belépésre: {allowed}.\n"
+        "2) A napi trend nem lefelé mutat: az ár a 200 napos mozgóátlag (EMA200) felett van.\n"
+        f"3) A {s.decision_tf}-s trend emelkedő: a mozgóátlagok felfelé rendezettek, és az ár az EMA50 felett van.\n"
+        "4) Kitörés: az ár az előző 20 gyertya csúcsa fölé megy, vagy szűk sávból (squeeze) kiugró forgalommal indul.\n"
+        "5) Az előrejelző nem mond ellent, nincs megugrott zuhanás-valószínűség, és az RSI 78 alatt van (nem túlvett).\n"
+        "6) AI-szűrő: az AI átnézi a híreket és a kockázatot, és ENGED, CSÖKKENT (kisebb méret) vagy VÉTÓ. "
+        "Új pozíciót sosem nyithat, csak tilthat vagy csökkenthet; ha hibázik, az vétónak számít.\n"
+        f"7) Kockázati kapu (kódban, az AI nem írhatja felül): kötésenként legfeljebb {s.risk_per_trade:.0%} tőkét kockáztat "
+        f"(a pozícióméret a stop távolságából, ATR alapján jön ki), egy pozíció legfeljebb a tőke {s.max_position_pct:.0%}-a, "
+        f"legfeljebb {s.max_open_positions} nyitott pozíció és {s.max_trades_per_day} új kötés naponta, "
+        f"a várható nyereség legalább a költségek {s.min_edge_cost_ratio:g}-szorosa.\n"
+        "KILÉPÉS:\n"
+        "• Stop-loss: a belépő alatt 2×ATR-rel (vagy közvetlenül a legközelebbi támasz alatt).\n"
+        "• Célár: a kockázat 2,5-szerese a belépő felett.\n"
+        "• 1,5×ATR nyereségnél a stop nullszaldóra kerül; 2×ATR nyereség után követő stop: "
+        f"a csúcs alatt {s.trail_atr:g}×ATR-rel húzza maga után.\n"
+        "• Idő előtti zárás: trendforduló (csökkenő trend, ár az EMA50 alatt) vagy megugrik a zuhanás-valószínűség.\n"
+        "• A villámriasztó percenként figyel: hirtelen zuhanásnál azonnal zárhat.\n"
+        f"• Leállások: napi -{s.daily_loss_limit:.0%} vagy heti -{s.weekly_loss_limit:.0%} után aznapra/hétre nincs új nyitás; "
+        f"a csúcstól -{s.kill_drawdown:.0%}-nál vészfék: minden pozíció zárva, csak kézi feloldással indul újra.")
+
+
+async def live_context(e) -> str:
+    """Tömör, friss helyzetkép a chat-AI-nak: a legtöbb kérdés ebből egyetlen hívással megválaszolható."""
+    st = await e_state(e)
+    now = dt.datetime.now(e.tz) if getattr(e, "tz", None) else dt.datetime.now()
+    allowed = set(e.s.allowed_symbols or [])
+    out = [f"Idő: {now:%Y-%m-%d %H:%M} ({e.s.tz})",
+           f"Mód: {'PAPÍR (demó, nem valódi pénz)' if st['trading_mode'] == 'paper' else 'ÉLES'}, vezérlés: {st['control_mode']}"
+           f"{', SZÜNETEL' if st['paused'] else ''}{', VÉSZFÉK' if st['halted'] else ''}",
+           f"Tőke: {_usd(st['equity'])}, ma {st['day_pnl_pct'] * 100:+.2f}%, készpénz {_usd(st['cash'])}, "
+           f"kitettség {_usd(st['exposure'])}"]
+    if st["positions"]:
+        out.append("Nyitott pozíciók:")
+        for p in st["positions"]:
+            old = " (régi, a limitek előtti pozíció; új belépés erre nem engedélyezett, a stopja védi)"                 if allowed and p["symbol"] not in allowed else ""
+            out.append(f"- {p['symbol']} {p['side']} {p['qty']:g} db: belépő {p['entry']:g}, most {p['price'] or 0:g}, "
+                       f"P/L {p['pnl']:+.2f} USD, stop {p['stop'] if p['stop'] is not None else '–'}, "
+                       f"cél {p['take_profit'] if p['take_profit'] is not None else '–'}{old}")
+    else:
+        out.append("Nyitott pozíció: nincs")
+    closed = e.store.closed_positions(5)
+    if closed:
+        out.append("Utolsó lezárt kötések: " + "; ".join(
+            f"{c['symbol']} {c['pnl'] or 0:+.2f} USD ({c.get('reason') or '–'})" for c in closed))
+    if st["pending_proposals"]:
+        out.append("Jóváhagyásra vár: " + ", ".join(f"#{x['id']} {x['symbol']} {x['action']}" for x in st["pending_proposals"]))
+    d = e.store.last_decision()
+    if d:
+        out.append(f"Utolsó elemzés {int((time.time() - d['ts']) / 60)} perce ({d['source']}): {(d.get('market_view') or '')[:400]}")
+        for x in ((d.get("raw") or {}).get("decisions") or [])[:6]:
+            out.append(f"- {x.get('symbol')}: {x.get('action')} – {str(x.get('thesis') or '')[:160]}")
+    try:
+        ev = e.evaluation()
+        out.append(f"Demó-értékelés (90 nap, min. 30 lezárt kötés, verni kell a BTC megtartását, max -15% visszaesés): "
+                   f"{ev['status']} – {ev['reason']}")
+    except Exception:
+        pass
+    top = ((e.last_scan or {}).get("top") or [])[:8]
+    if top:
+        out.append("Szkenner legerősebb mozgói: " + "; ".join(
+            f"{r['symbol']} ({r.get('name') or ''}) {r.get('price')}, 1 nap {(r.get('ret_1d') or 0) * 100:+.1f}%, "
+            f"20 nap {(r.get('ret_20d') or 0) * 100:+.1f}%" for r in top))
+    try:
+        news = e.news.digest(12, 6) or [{"source": x["source"], "title": x["title"]} for x in
+                                         e.store.recent_news(time.time() - 6 * 3600, limit=6, triaged_only=False)]
+        if news:
+            out.append("Friss hírek: " + " | ".join(f"{n['source']}: {n['title']}" for n in news[:6]))
+    except Exception:
+        pass
+    out.append(f"Figyelt instrumentumok (fókusz): {', '.join(e.focus[:20])}")
+    out.append("STRATÉGIA (a kódban ténylegesen futó szabályok):\n" + strategy_text(e))
+    return "\n".join(out)
+
+
+async def offline_reply(e, why: str, message: str = "") -> str:
+    if message and STRATEGY_RE.search(message):
+        return (strategy_text(e) + "\n\n(Ezt a választ AI nélkül, a bot beállításaiból adtam, mert most egyik AI sem "
+                f"érhető el: {why}.)")
     st = await e_state(e)
     lines = [f"Állapot most ({'PAPÍR' if st['trading_mode'] == 'paper' else 'ÉLES'}, {st['control_mode']} mód"
              f"{', SZÜNETEL' if st['paused'] else ''}{', VÉSZFÉK' if st['halted'] else ''}):",
@@ -257,9 +395,8 @@ async def offline_reply(e, why: str) -> str:
     if st["pending_proposals"]:
         lines.append(f"• Jóváhagyásra vár: {', '.join(x['symbol'] + ' ' + x['action'] for x in st['pending_proposals'])}")
     lines.append("")
-    lines.append(f"Az AI-gondolkodás most szünetel ({why}), ezért ez a gyorsválasz a bot élő adataiból készült. "
-                 "A bot közben a szabályok és a kockázati limitek szerint tovább kereskedik; írj újra pár perc múlva, "
-                 "és amint az AI-keret visszajön, rendesen válaszolok.")
+    lines.append(f"Most egyik AI sem érhető el ({why}), ezért ez a bot élő adataiból készült gyorsválasz. "
+                 "Írd meg újra a kérdést egy perc múlva.")
     return "\n".join(lines)
 
 

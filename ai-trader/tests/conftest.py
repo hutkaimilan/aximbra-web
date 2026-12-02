@@ -139,6 +139,7 @@ def env(tmp_path, monkeypatch):
             monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
     monkeypatch.setenv("LOOPS", "off")
+    monkeypatch.setenv("CHAT_AI", "off")
     monkeypatch.setenv("SYMBOLS", "BTC/USDT,ETH/USDT")
     monkeypatch.setenv("APP_PASSWORD", "titok-123")
     monkeypatch.setenv("APP_AUTH", "on")

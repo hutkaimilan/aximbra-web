@@ -237,6 +237,11 @@ class Settings:
     alpaca_key: str = ""
     alpaca_secret: str = ""
     alpaca_paper: bool = True
+    # a chat külön AI-ja (alapból kulcs nélküli, ingyenes, OpenAI-kompatibilis végpont), hogy a Gemini-keret a döntéseké maradjon
+    chat_ai: bool = True
+    chat_ai_url: str = "https://text.pollinations.ai/openai"
+    chat_ai_model: str = "openai"
+    chat_ai_key: str = ""
     # --- risk_limits.json (kemény limitek; az LLM nem írhatja felül) ---
     allowed_symbols: list[str] = field(default_factory=list)   # üres = nincs szűkítés
     max_trades_per_day: int = 0                                 # 0 = nincs korlát
@@ -452,6 +457,10 @@ def load_settings() -> Settings:
         loops=_bool("LOOPS", True),
         app_password=_str("APP_PASSWORD"),
         app_auth=_bool("APP_AUTH", False),
+        chat_ai=_bool("CHAT_AI", True),
+        chat_ai_url=_str("CHAT_AI_URL", "https://text.pollinations.ai/openai"),
+        chat_ai_model=_str("CHAT_AI_MODEL", "openai"),
+        chat_ai_key=_str("CHAT_AI_KEY") or _str("POLLINATIONS_TOKEN"),
         telegram_token=_str("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_str("TELEGRAM_CHAT_ID"),
         ntfy_topic=_str("NTFY_TOPIC"),
