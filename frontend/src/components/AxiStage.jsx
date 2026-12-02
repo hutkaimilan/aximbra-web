@@ -131,7 +131,9 @@ export const AxiStage = () => {
 
     // Kis vászon a zöld terület keretének megkereséséhez.
     const probe = document.createElement("canvas");
-    probe.width = 54; probe.height = 68;
+    // Nagyobb felbontás: a keret élei így ~3 px-nál nem ugranak (a 54 x 68
+    // vásznon egy pont ~6 px volt, az remegett).
+    probe.width = 144; probe.height = 180;
     const pg = probe.getContext("2d", { willReadFrequently: true });
     // Az elmosott, simított keret: [x0, y0, x1, y1] a kép 0..1 tartományában.
     let box = null;
@@ -161,16 +163,17 @@ export const AxiStage = () => {
         for (let x = 0; x < probe.width; x++) {
           const i = (y * probe.width + x) * 4;
           const r = d[i], g = d[i + 1], b = d[i + 2];
-          if (g > 120 && g - Math.max(r, b) > 70) {
+          if (g > 120 && g - Math.max(r, b) > 80) {
             n++;
             if (x < x0) x0 = x; if (x > x1) x1 = x;
             if (y < y0) y0 = y; if (y > y1) y1 = y;
           }
         }
       }
-      if (n < 18) return;
+      if (n < 120) return;
       const t = [x0 / probe.width, y0 / probe.height, (x1 + 1) / probe.width, (y1 + 1) / probe.height];
-      box = box ? box.map((v, i) => v + (t[i] - v) * 0.45) : t;
+      // Erős simítás + holtsáv: a zaj ne mozgassa a kijelzőt, a valódi mozgást kövesse.
+      box = box ? box.map((v, i) => (Math.abs(t[i] - v) < 0.0025 ? v : v + (t[i] - v) * 0.18)) : t;
     };
 
     const place = () => {
@@ -227,7 +230,11 @@ export const AxiStage = () => {
       else if (onscreen) { video.play().catch(() => {}); stop(); kick(); }
     };
     document.addEventListener("visibilitychange", onVis);
-    video.play().then(kick).catch(() => { setMode("still"); stillPlace(); });
+    // Ha a lejátszást a böngésző most elutasítja (háttérlap, energiatakarékosság),
+    // nem ragadunk az állóképnél: a lap láthatóvá válásakor (onVis) újra próbáljuk.
+    video.play().then(kick).catch((e) => {
+      if (e && e.name === "NotSupportedError") { setMode("still"); stillPlace(); }
+    });
 
     // Dőlés az egér után: csak transform, a megjelenítő szál viszi.
     let tx_ = 0, ty_ = 0, cx = 0, cy = 0, tilting = 0;
