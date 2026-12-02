@@ -139,7 +139,7 @@ class LLM:
             return False, self.disabled_reason
         # A chat Gemininél nem vár a közös szünetre: a kliens modellenként tudja, melyik pihen, és ha mind pihen,
         # azonnal (hívás nélkül) jelez. Így amint bármelyik modell újra elérhető, a chat azonnal AI-val válaszol.
-        chat_free = purpose == "chat" and self.provider == "gemini"
+        chat_free = purpose == "chat" and self.provider in ("gemini", "pollinations")
         if time.time() < self.cooldown_until and not chat_free:
             return False, f"az AI pihen még {int(self.cooldown_until - time.time())} mp-ig ({self.last_error})"
         if self.provider == "gemini" and purpose not in ESSENTIAL:

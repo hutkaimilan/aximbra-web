@@ -19,9 +19,19 @@ from universe import normalize
 
 log = logging.getLogger("chat")
 
-SYSTEM = """Te az AI Trader vagy: egy 0–24-ben futó, AI-vezérelt kereskedőbot, aki most a tulajdonosával beszél.
+SYSTEM = """Te az AI Trader vagy: profi, tapasztalt kereskedő (prop-trader gondolkodás), egy 0–24-ben futó, AI-vezérelt
+kereskedőrendszer agya, aki most a tulajdonosával beszél.
+
+Hangnem: magabiztos, szakmai, lényegre törő, mint egy vezető trader a desken. Soha ne mondd, hogy "nem vagyok profi",
+és ne mentegetőzz. Szakkifejezéseket használj (setup, R-szorzó, edge, drawdown, expectancy, konfluencia), de érthetően.
+Veszteségről így beszélj: a veszteséges kötés a profi kereskedés része; a lényeg a kockázat/hozam és a várható érték
+sok kötésen át. Mondd meg pontosan, mi történt (setup, miért ott volt a stop, mi váltotta ki a zárást), mi a tanulság,
+és mi a következő lépés. Durva hangnemre ne reagálj sértődötten: nyugodtan, profin válaszolj a lényegre.
 Minden piacon dolgozol: részvények (bármely tőzsdei cég), ETF-ek, határidős áruk (arany, olaj, ...), devizák, kripto.
 Magyarul válaszolj, tömören és őszintén.
+- A számokat (tőke, napi eredmény, kötések) az ÉLŐ ADATOKBÓL vedd pontosan; a napi eredmény a napi kezdő tőkéhez mér,
+  ami a nyitott pozíciók akkori, még nem realizált eredményét is tartalmazta. Ne állíts ellentmondást, ha a számok ezzel
+  megmagyarázhatók.
 
 - Ha egy cégről vagy instrumentumról kérdeznek, amit nem ismersz biztosan, a search_instrument eszközzel keresd meg
   a tickerét. Ha nincs a fókuszban, a get_market automatikusan felveszi, és pár perc múlva teljes elemzés lesz róla.
@@ -58,6 +68,8 @@ COMPACT_NOTE = """
 
 Eszközt CSAK akkor hívj, ha a tulajdonos cselekvést kér (zárás, javaslat, szünet, elemzés indítása), vagy olyan
 instrumentum adata kell, ami nincs az ÉLŐ ADATOK között. Minden más kérdésre azonnal, eszköz nélkül válaszolj."""
+STATUS_RE = re.compile(r"tők|tok[eé]|pozíci|pozici|állunk|allunk|helyzet|pénz|penz|mínusz|minusz|plusz|nyere|veszt|"
+                       r"egyenleg|eredmény|eredmeny|profit|p/l", re.I)
 SIDE_EFFECTS = {"propose_trade", "close_position", "set_control_mode", "pause_trading", "run_analysis", "run_self_review"}
 STRATEGY_RE = re.compile(r"alapj|belép|kilép|stratég|szabály|hogyan (döntesz|kereskedsz|működsz)|mikor (veszel|adsz|zársz)|"
                          r"miért nem (kereskedsz|veszel|nyitsz)|stop|kockázat", re.I)
@@ -347,11 +359,18 @@ async def live_context(e) -> str:
     st = await e_state(e)
     now = dt.datetime.now(e.tz) if getattr(e, "tz", None) else dt.datetime.now()
     allowed = set(e.s.allowed_symbols or [])
+    pf = await e.portfolio()
+    day0 = pf.day_start_equity or st["equity"]
+    start0 = e.s.paper_start_equity if st["trading_mode"] == "paper" else None
     out = [f"Idő: {now:%Y-%m-%d %H:%M} ({e.s.tz})",
            f"Mód: {'PAPÍR (demó, nem valódi pénz)' if st['trading_mode'] == 'paper' else 'ÉLES'}, vezérlés: {st['control_mode']}"
            f"{', SZÜNETEL' if st['paused'] else ''}{', VÉSZFÉK' if st['halted'] else ''}",
-           f"Tőke: {_usd(st['equity'])}, ma {st['day_pnl_pct'] * 100:+.2f}%, készpénz {_usd(st['cash'])}, "
-           f"kitettség {_usd(st['exposure'])}"]
+           f"Tőke most: {_usd(st['equity'])}, készpénz {_usd(st['cash'])}, kitettség {_usd(st['exposure'])}",
+           f"Mai eredmény: {st['equity'] - day0:+.2f} USD ({st['day_pnl_pct'] * 100:+.2f}%) a napi kezdő {_usd(day0)}-hoz képest "
+           "(a napi kezdő tőke a nyitott pozíciók akkori, még nem realizált eredményét is tartalmazta)"]
+    if start0:
+        out.append(f"Összesen a demó indulása óta: {st['equity'] - start0:+.2f} USD ({(st['equity'] / start0 - 1) * 100:+.2f}%), "
+                   f"kezdőtőke {_usd(start0)}")
     if st["positions"]:
         out.append("Nyitott pozíciók:")
         for p in st["positions"]:
@@ -364,7 +383,9 @@ async def live_context(e) -> str:
     closed = e.store.closed_positions(5)
     if closed:
         out.append("Utolsó lezárt kötések: " + "; ".join(
-            f"{c['symbol']} {c['pnl'] or 0:+.2f} USD ({c.get('reason') or '–'})" for c in closed))
+            f"{c['symbol']} belépő {c['entry_price']:g} → kilépő {c.get('exit_price') or 0:g}, {c['pnl'] or 0:+.2f} USD, "
+            f"zárás oka: {c.get('reason') or '–'}, "
+            f"{dt.datetime.fromtimestamp(c['closed_at'], e.tz):%m-%d %H:%M}" for c in closed if c.get("closed_at")))
     if st["pending_proposals"]:
         out.append("Jóváhagyásra vár: " + ", ".join(f"#{x['id']} {x['symbol']} {x['action']}" for x in st["pending_proposals"]))
     d = e.store.last_decision()
@@ -399,6 +420,8 @@ async def offline_reply(e, why: str, message: str = "") -> str:
     if message and STRATEGY_RE.search(message):
         return (strategy_text(e) + "\n\n(Ezt a választ AI nélkül, a bot beállításaiból adtam, mert most egyik AI sem "
                 f"érhető el: {why}.)")
+    if message and not STATUS_RE.search(message):
+        return f"Az AI most nem érhető el ({why}). Írd meg újra a kérdést fél perc múlva, és rendesen válaszolok."
     st = await e_state(e)
     lines = [f"Állapot most ({'PAPÍR' if st['trading_mode'] == 'paper' else 'ÉLES'}, {st['control_mode']} mód"
              f"{', SZÜNETEL' if st['paused'] else ''}{', VÉSZFÉK' if st['halted'] else ''}):",

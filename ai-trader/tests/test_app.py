@@ -123,5 +123,7 @@ def test_chat_always_answers_instantly_without_ai(settings):
     comps[1].enabled = False  # nincs AI
     with TestClient(create_app(settings, comps), base_url="https://testserver") as c:
         c.post("/api/login", json={"password": "titok-123"})
-        r = c.post("/api/chat", json={"message": "Dolgozz jobban"}, headers=H).json()
+        r = c.post("/api/chat", json={"message": "Hogy állunk, mennyi a tőke?"}, headers=H).json()
         assert "Tőke" in r["text"] and "élő adataiból" in r["text"], r
+        r = c.post("/api/chat", json={"message": "Dolgozz jobban"}, headers=H).json()
+        assert "nem érhető el" in r["text"] and "Tőke" not in r["text"], r

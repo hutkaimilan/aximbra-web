@@ -138,3 +138,16 @@ def test_gemini_not_in_chat_chain_and_analysis_runs_in_background(settings, monk
         return r, again
     r, again = asyncio.run(go())
     assert r["started"] is True and "Már fut" in again["info"]
+
+
+def test_sentinel_small_absolute_dip_is_not_emergency_exit():
+    import numpy as np
+    from sentinel import assess
+    rng = np.random.default_rng(1)
+    px = 100 + np.cumsum(rng.normal(0, 0.01, 120))  # nagyon nyugodt piac
+    candles = [[i * 60000, p, p + 0.005, p - 0.005, p, 1000.0] for i, p in enumerate(px)]
+    last = px[-1] * (1 - 0.009)  # -0,9%: sok szigma, de kis abszolút esés
+    alert, _ = assess(candles, last, 3.5, 0.03, 3.5)
+    assert alert is not None and alert.severity == "warn"
+    alert2, _ = assess(candles, px[-1] * (1 - 0.06), 3.5, 0.03, 3.5)
+    assert alert2.severity == "severe"

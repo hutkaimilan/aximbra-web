@@ -49,9 +49,12 @@ def assess(candles_1m: list[list[float]], price: float, crash_z: float, crash_dr
 
     crash_hard = z5 <= -crash_z * 1.5 or drop15 <= -crash_drop_pct * 1.6
     crash_soft = z5 <= -crash_z or (drop15 <= -crash_drop_pct and vol_spike >= 2.0)
+    # Vészkiszálláshoz (severe) érdemi abszolút esés is kell: egy nyugodt részvénynél 0,9% is lehet "6 szigma",
+    # ami zaj, és egy nyerő pozíció kidobása lenne. A sima stop és a követő stop ettől függetlenül véd.
+    meaningful = drop15 <= -crash_drop_pct * 0.5
     if crash_hard or crash_soft:
         # extrém esésnél nem várunk forgalmi megerősítésre; enyhébb esésnél a forgalom dönt
-        sev = "severe" if crash_hard or vol_spike >= 3.0 else "warn"
+        sev = "severe" if meaningful and (crash_hard or vol_spike >= 3.0) else "warn"
         return Alert("crash", sev, z5, drop15, rise15, vol_spike,
                      f"hirtelen esés: 5 perc alatt {r5 * 100:+.2f}% ({z5:.1f} szigma), "
                      f"15 perces csúcstól {drop15 * 100:.2f}%, forgalom {vol_spike:.1f}×"), stats
