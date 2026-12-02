@@ -3,8 +3,6 @@ import { LiquidButton } from "./LiquidButton";
 import { useLang } from "../i18n";
 import { CONTACT } from "../contact";
 import { CallbackForm } from "./CallbackForm";
-import { AxiStage } from "./AxiStage";
-
 /** Egyetlen lekerdezes, ket fogyaszto: a zold pont es a visszahivo urlap.
  *  Kulon-kulon ketszer kerdeznenk ugyanazt harminc masodpercenkent. */
 const useVoiceStatus = () => {
@@ -61,7 +59,7 @@ export const Hero = ({ scrollTo }) => {
   const h = t.hero;
   const status = useVoiceStatus();
   return (
-    <section className="hero container has-axi" id="top" data-testid="hero">
+    <section className="hero container" id="top" data-testid="hero">
       <div className="hero-top">
         <div className="eyebrow"><span className="dot" /> {h.eyebrow}</div>
         <HeroStatus s={h.status} status={status} />
@@ -90,7 +88,6 @@ export const Hero = ({ scrollTo }) => {
       {/* A vonal elerhetosegetol fuggetlenul: ha a szolgaltatas all, a gomb
           el sem jelenik meg, es a latogato nem ir be szamot hiaba. */}
       <CallbackForm enabled={Boolean(status && status.reachable && status.callback)} />
-      <AxiStage />
       <div className="stats">
         {h.stats.map(([big, lbl], i) => (
           <div className="stat" key={i}><div className="big">{big}</div><div className="lbl">{lbl}</div></div>
