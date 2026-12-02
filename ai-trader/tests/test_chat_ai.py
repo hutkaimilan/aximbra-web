@@ -43,7 +43,7 @@ def chat_app(settings, handler):
     comps[1].enabled = False  # a fő (döntési) AI nem elérhető
     chat = comps[5]
     chat_llm = LLM(comps[0], True, 1.0, lambda: 0.0, fallbacks=False, client=compat(handler))
-    chat.chain = [(chat_llm, "m"), (comps[1], "x")]
+    chat.chain = [(chat_llm, "m")]
     return comps, TestClient(create_app(settings, comps), base_url="https://testserver")
 
 
@@ -119,3 +119,22 @@ def test_waits_ahead_for_free_window_and_reports_countdown(settings):
         await task
         return mid
     assert asyncio.run(go()) >= 1 and chat.status()["wait_s"] == 0
+
+
+def test_gemini_not_in_chat_chain_and_analysis_runs_in_background(settings, monkeypatch):
+    import asyncio
+    monkeypatch.setenv("GEMINI_API_KEY", "abc")
+    monkeypatch.setenv("CHAT_AI", "on")
+    from config import load_settings
+    s = load_settings()
+    comps = build(s, market=FakeMarket(s.symbols))
+    chat = comps[5]
+    assert [l.provider for l, _ in chat.chain] == ["pollinations"]  # a Gemini-keret a döntéseké
+
+    async def go():
+        r = await chat._run("run_analysis", {}, [])
+        again = await chat._run("run_analysis", {}, [])
+        await chat._bg
+        return r, again
+    r, again = asyncio.run(go())
+    assert r["started"] is True and "Már fut" in again["info"]

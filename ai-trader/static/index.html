@@ -579,11 +579,41 @@ async function pollChat() {
   if (tab !== "chat") return;
   const news = await api("/api/chat?after=" + lastChatId).catch(() => []);
   for (const m of news) {
+    if (m.id <= lastChatId) continue;
     lastChatId = Math.max(lastChatId, m.id);
-    if (m.role === "assistant") { if (relayWaiting) { relayWaiting.remove(); relayWaiting = null; } addMsg("assistant", m.content, (m.meta || {}).proposals, (m.meta || {}).via); }
+    if (m.role === "assistant") {
+      if (relayWaiting) { relayWaiting.remove(); relayWaiting = null; }
+      if (!sending) { pendBusy = false; hidePending(); }
+      addMsg("assistant", m.content, (m.meta || {}).proposals, (m.meta || {}).via);
+    }
   }
   relayStatus();
 }
+
+// "Gondolkodom" / "Várakozás" buborék: a szerver állapotából él, ezért újratöltés vagy app-váltás után is látszik,
+// és a válasz (a pollChat hozza) akkor is megérkezik, ha közben az oldal frissült.
+let pend = null, pendBusy = false, pendStart = 0, pendWaitEnd = 0, sending = false;
+function showPending() {
+  if (!pend || !pend.isConnected) {
+    pend = el("div", {class: "msg assistant muted"}); $("#msgs").append(pend); $("#msgs").scrollTop = $("#msgs").scrollHeight;
+  }
+  const left = Math.ceil((pendWaitEnd - Date.now()) / 1000);
+  pend.textContent = left > 0 ? `Várakozás: még ${left} mp (az ingyenes AI 45 mp-enként válaszol)…`
+                              : `Gondolkodom… ${Math.max(0, Math.round((Date.now() - pendStart) / 1000))} mp`;
+}
+function hidePending() { if (pend) { pend.remove(); pend = null; } }
+async function chatStatus() {
+  if (tab !== "chat" || document.hidden) return;
+  const st = await api("/api/chat/status").catch(() => null);
+  if (!st) return;
+  if (st.busy) {
+    if (!pendBusy) pendStart = Date.now() - (st.elapsed_s || 0) * 1000;
+    pendWaitEnd = st.wait_s > 0 ? Date.now() + st.wait_s * 1000 : 0;
+  }
+  pendBusy = st.busy || sending;
+}
+setInterval(chatStatus, 2000);
+setInterval(() => { if (tab !== "chat") return; if (pendBusy) showPending(); else hidePending(); }, 1000);
 setInterval(() => { if (!document.hidden) pollChat(); }, 3000);
 function addMsg(role, text, proposals, via) {
   const m = el("div", {class: "msg " + role, text});
@@ -596,23 +626,15 @@ function addMsg(role, text, proposals, via) {
 $("#chatForm").addEventListener("submit", async e => {
   e.preventDefault(); const txt = $("#chatIn").value.trim(); if (!txt) return;
   $("#chatIn").value = ""; addMsg("user", txt); $("#chatSend").disabled = true;
-  const wait = el("div", {class: "msg assistant muted", text: "Gondolkodom…"}); $("#msgs").append(wait);
-  $("#msgs").scrollTop = $("#msgs").scrollHeight;
-  // Élő visszajelzés: ha az ingyenes AI-ra kell várni, a hátralévő másodperceket mutatja, különben az eltelt időt.
-  const t0 = Date.now(); let waitEnd = 0;
-  const tick = setInterval(() => {
-    const left = Math.ceil((waitEnd - Date.now()) / 1000);
-    wait.textContent = left > 0 ? `Várakozás: még ${left} mp (az ingyenes AI 45 mp-enként válaszol)…`
-                                : `Gondolkodom… ${Math.round((Date.now() - t0) / 1000)} mp`;
-  }, 1000);
-  const poll = setInterval(async () => {
-    const st = await api("/api/chat/status").catch(() => null);
-    if (st) waitEnd = st.wait_s > 0 ? Date.now() + st.wait_s * 1000 : 0;
-  }, 2000);
-  try { const r = await post("/api/chat", {message: txt}); clearInterval(tick); clearInterval(poll); wait.remove();
-    if (r.relay) { lastChatId = Math.max(lastChatId, r.id); showRelayWait(); } else addMsg("assistant", r.text, r.proposals); }
-  catch (err) { clearInterval(tick); clearInterval(poll); wait.textContent = "Hiba: " + err.message; }
-  finally { clearInterval(tick); clearInterval(poll); $("#chatSend").disabled = false; refresh(); }
+  sending = true; pendBusy = true; pendStart = Date.now(); pendWaitEnd = 0; showPending();
+  try {
+    const r = await post("/api/chat", {message: txt});
+    if (r.relay) { lastChatId = Math.max(lastChatId, r.id); sending = false; pendBusy = false; hidePending(); showRelayWait(); }
+    else { sending = false; await pollChat(); pendBusy = false; hidePending(); }  // a választ egy helyről (pollChat) rajzoljuk: nincs dupla
+  } catch (err) {
+    sending = false; pendBusy = false; hidePending();
+    addMsg("assistant", "Hiba: " + err.message + " (ha a válasz közben elkészül, magától megjelenik)");
+  } finally { sending = false; $("#chatSend").disabled = false; refresh(); }
 });
 $("#chatIn").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chatForm").requestSubmit(); } });
 

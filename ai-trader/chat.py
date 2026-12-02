@@ -53,8 +53,11 @@ A válasz módja (ez a legfontosabb):
 # Mellékhatással járó eszközök: ha ezek közül valamelyik már lefutott, egy másik AI-val nem kezdjük újra a kört
 # (különben dupla javaslat vagy dupla zárás lehetne).
 # Kis keretű (ingyenes) AI-nak csak a legszükségesebb eszközök mennek; a többi adat az ÉLŐ ADATOK blokkban van.
-COMPACT_TOOLS = {"get_market", "search_instrument", "get_news", "run_analysis", "propose_trade", "close_position",
-                 "pause_trading"}
+COMPACT_TOOLS = {"get_market", "search_instrument", "run_analysis", "propose_trade", "close_position", "pause_trading"}
+COMPACT_NOTE = """
+
+Eszközt CSAK akkor hívj, ha a tulajdonos cselekvést kér (zárás, javaslat, szünet, elemzés indítása), vagy olyan
+instrumentum adata kell, ami nincs az ÉLŐ ADATOK között. Minden más kérdésre azonnal, eszköz nélkül válaszolj."""
 SIDE_EFFECTS = {"propose_trade", "close_position", "set_control_mode", "pause_trading", "run_analysis", "run_self_review"}
 STRATEGY_RE = re.compile(r"alapj|belép|kilép|stratég|szabály|hogyan (döntesz|kereskedsz|működsz)|mikor (veszel|adsz|zársz)|"
                          r"miért nem (kereskedsz|veszel|nyitsz)|stop|kockázat", re.I)
@@ -75,12 +78,16 @@ class Chat:
         self.engine, self.llm, self.model, self.effort = engine, llm, model, effort
         # AI-lánc a chathez: fizetős Claude-kulcs mellett a Claude az első; különben a kulcs nélküli chat-AI, mert az
         # ingyenes Gemini-keret (napi ~20 kérés/modell) a kereskedési döntéseké. Ha az első nem megy, jön a következő.
+        # Az ingyenes Gemini nem kerül a chat láncába: modellenként napi ~20 kérése a döntéseké, és kifogyva percekig
+        # próbálgatná a modelleket. Ha a chat-AI sem válaszol, azonnal az adatalapú válasz jön.
         self.chain: list[tuple[LLM, str]] = [(llm, model)]
         if chat_llm is not None:
             if llm.enabled and llm.provider == "anthropic":
                 self.chain.append((chat_llm, chat_model))
             else:
-                self.chain.insert(0, (chat_llm, chat_model))
+                self.chain = [(chat_llm, chat_model)]
+        self._busy_since = 0.0
+        self._bg: asyncio.Task | None = None
         self.store = engine.store
         self._lock = asyncio.Lock()
         from brain import load_knowledge
@@ -121,13 +128,15 @@ class Chat:
             m = getattr(llm.client, "messages", None)
             if m is not None and hasattr(m, "wait_seconds"):
                 wait = max(wait, m.wait_seconds())
-        return {"busy": self._lock.locked(), "wait_s": wait}
+        busy = self._lock.locked()
+        return {"busy": busy, "wait_s": wait, "elapsed_s": int(time.time() - self._busy_since) if busy else 0}
 
     async def reply(self, message: str) -> dict:
         message = message.strip()[:4000]
         if not message:
             raise ValueError("üres üzenet")
         async with self._lock:
+            self._busy_since = time.time()
             self.store.add_chat("user", message)
             history = []
             for m in self.store.chat_history(17)[:-1]:
@@ -167,6 +176,12 @@ class Chat:
                 return {"text": text, "proposals": proposals, "tools": used}
             return await self._offline("; ".join(errors[-2:]) or "nincs elérhető AI", proposals, used, message)
 
+    async def _analysis(self, trig: list) -> None:
+        try:
+            await self.engine.run_decision(trig)
+        except Exception:
+            log.exception("chatből indított elemzés")
+
     async def _offline(self, why: str, proposals: list | None = None, used: list | None = None, message: str = "") -> dict:
         """AI nélküli, azonnali válasz a bot valódi adataiból: a chat soha nem marad válasz nélkül."""
         log.warning("chat AI nélkül: %s", why)
@@ -182,7 +197,7 @@ class Chat:
                     llm: LLM | None = None, model: str | None = None) -> str:
         llm, model = llm or self.llm, model or self.model
         compact = bool(getattr(llm.client, "compact", False))
-        system = SYSTEM if compact else self.system
+        system = SYSTEM + COMPACT_NOTE if compact else self.system
         tools = [t for t in self.tools if t.get("name") in COMPACT_TOOLS] if compact else self.tools
         for _ in range(max_turns):
             res = await llm.create(purpose="chat", model=model, system=system, messages=msgs,
@@ -247,10 +262,13 @@ class Chat:
             return {"decisions": [{"ts": d["ts"], "source": d["source"], "view": d["market_view"],
                                    "decisions": [x for x in (d.get("raw") or {}).get("decisions", [])]} for d in e.store.decisions(lim)]}
         if name == "run_analysis":
-            r = await e.run_decision([{"reason": "manual", "urgent": True, "symbol": None, "detail": "chatből kérve", "ts": time.time()}])
-            return {"source": r["source"], "market_view": r["market_view"], "note": r["note"],
-                    "decisions": [{k: d[k] for k in ("symbol", "action", "confidence", "thesis", "scenarios", "stop_loss", "take_profit")}
-                                  for d in r["decisions"]], "results": r["results"]}
+            # A teljes kör percekig tarthat (piacok + AI-szűrő): háttérben fut, a chat nem vár rá.
+            if self._bg and not self._bg.done():
+                return {"info": "Már fut egy teljes elemzés; az eredmény a Döntések fülön jelenik meg."}
+            trig = [{"reason": "manual", "urgent": True, "symbol": None, "detail": "chatből kérve", "ts": time.time()}]
+            self._bg = asyncio.create_task(self._analysis(trig))
+            return {"started": True, "info": "Elindítottam a teljes elemzést a háttérben (1–3 perc). Az eredmény a Döntések "
+                                             "fülön és a Naplóban jelenik meg; auto módban a jóváhagyott jel végre is hajtódik."}
         if name == "propose_trade":
             side = a.get("side")
             p = {"symbol": a.get("symbol"), "action": "OPEN_LONG" if side == "long" else "OPEN_SHORT",
