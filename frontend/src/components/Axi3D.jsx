@@ -181,16 +181,17 @@ export const Axi3D = () => {
         const gltf = await new GLTFLoader().loadAsync("/media/axi.glb");
         if (disposed) return;
         const model = gltf.scene;
+        // A textúrában már benne van a referenciakép fénye; ha mi is
+        // megvilágítjuk, sötét és sáros lesz. Ezért fény nélküli anyagot kap,
+        // így pontosan a referenciakép színei látszanak.
         model.traverse((o) => {
           if (o.isMesh && o.material && o.material.map) {
             const re = recolorPhone(THREE, o.material.map);
-            if (re) {
-              o.material.map = re.map;
-              o.material.emissiveMap = re.emissiveMap;
-              o.material.emissive = new THREE.Color(0xffffff);
-              o.material.emissiveIntensity = 1.4;
-              o.material.needsUpdate = true;
-            }
+            const map = re ? re.map : o.material.map;
+            map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            const old = o.material;
+            o.material = new THREE.MeshBasicMaterial({ map, toneMapped: false });
+            old.dispose();
           }
         });
         // Középre és egységnyi magasságra.
