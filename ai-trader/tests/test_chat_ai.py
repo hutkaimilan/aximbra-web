@@ -151,3 +151,19 @@ def test_sentinel_small_absolute_dip_is_not_emergency_exit():
     assert alert is not None and alert.severity == "warn"
     alert2, _ = assess(candles, px[-1] * (1 - 0.06), 3.5, 0.03, 3.5)
     assert alert2.severity == "severe"
+
+
+def test_trump_post_is_triaged_instantly_and_triggers(settings):
+    import time as _t
+    from news import is_trump
+    comps = build(settings, market=FakeMarket(settings.symbols))
+    store, engine = comps[0], comps[4]
+    now = _t.time()
+    store.add_news("u1", "Trump – Truth Social posztok", "We will put a 50% Tariff on all goods coming from China, starting Monday!",
+                   None, "", now - 60, 0.5)
+    store.add_news("u2", "Trump – Truth Social posztok", "Congratulations to the Great John Wayne airport supporters, very nice",
+                   None, "", now - 60, 0.5)
+    urgent = engine.news.trump_fast()
+    assert [u["title"][:20] for u in urgent] == ["We will put a 50% Ta"]
+    assert is_trump("CNBC", "President Trump says the Fed must cut rates")
+    assert engine.news.trump_recent(24, 5)[0]["source"].startswith("Trump")

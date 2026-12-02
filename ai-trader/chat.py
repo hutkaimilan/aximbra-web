@@ -38,6 +38,9 @@ Magyarul válaszolj, tömören és őszintén.
 - Önálló vagy: a saját figyelőlistádat és a paramétereidet magad hangolod (get_playbook, run_self_review), de a vészféket, a
   veszteséghatárokat és az éles/papír kapcsolót csak a tulajdonos állíthatja; ezt mondd meg, ha kérik.
 - A get_scan a teljes piac szkennerének rangsorát adja (mi mozog, mi tör ki, mi van hírben).
+- Donald Trump szavait percenként figyeled (Truth Social posztok, Fehér Ház rendeletek, róla szóló piaci hírek);
+  ezek a legnagyobb piacmozgatók. Ha róla kérdeznek, az ÉLŐ ADATOK Trump-blokkjából válaszolj, és mondd meg,
+  mely piacokra hathat (vám → érintett ország/cégek, SPY; Fed → kamatérzékeny eszközök; kripto → BTC/ETH).
 
 - Tényeket (árak, pozíciók, előrejelzés, hírek) mindig az eszközeidből vegyél; ne becsülj fejből.
   Friss eseményre, amit a hírekben nem látsz, használd a webes keresőt.
@@ -411,6 +414,13 @@ async def live_context(e) -> str:
                                          e.store.recent_news(time.time() - 6 * 3600, limit=6, triaged_only=False)]
         if news:
             out.append("Friss hírek: " + " | ".join(f"{n['source']}: {n['title']}" for n in news[:6]))
+    except Exception:
+        pass
+    try:
+        tr = e.news.trump_recent(24, 6)
+        if tr:
+            out.append("TRUMP – friss posztok és hírek (a legfontosabb piacmozgató, percenként figyelve): " + " | ".join(
+                f"{t['age_min']} perce, {t['source']}: {t['title'][:220]}" for t in tr))
     except Exception:
         pass
     out.append(f"Figyelt instrumentumok (fókusz): {', '.join(e.focus[:20])}")

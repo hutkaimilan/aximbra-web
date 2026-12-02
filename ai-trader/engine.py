@@ -620,6 +620,12 @@ class Engine:
     # =============================================================================== hírek, keresés
     async def _news_step(self) -> None:
         added = await self.news.fetch_all()
+        for item in self.news.trump_fast()[:3]:
+            # Trump: azonnali riasztás és döntési kör (a kockázati szűrő látja a hírt), nem vár a ritkított AI-értékelésre
+            self.store.event("critical", "trump", f"🇺🇸 Trump ({item['source']}): {item['title'][:300]}", None,
+                             {"assets": item.get("assets")})
+            self.notify(f"🇺🇸 Trump: {item['title'][:300]}", key=f"trump{item['id']}", min_gap_s=3600, urgent=True)
+            self.trigger("news", True, None, f"Trump: {item['title'][:200]}")
         urgent = []
         if time.time() - self._last_triage >= (1200 if self.s.frugal else 0):  # takarékos módban 20 percenként
             urgent = await self.news.triage()

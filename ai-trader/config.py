@@ -12,6 +12,14 @@ from dataclasses import dataclass, field, replace
 LIVE_CONFIRM_PHRASE = "I_UNDERSTAND_REAL_MONEY"
 
 DEFAULT_FEEDS = [
+    # Donald Trump: a szavai a legnagyobb piacmozgatók. Az ezzel kezdődő ("Trump") források percenként frissülnek,
+    # és a piaci vonatkozású posztok azonnal riasztást és döntési kört indítanak.
+    ("Trump – Truth Social posztok", "https://www.trumpstruth.org/feed"),
+    ("Trump – piaci hírek (Google News)",
+     "https://news.google.com/rss/search?q=Trump+(tariff+OR+tariffs+OR+Fed+OR+China+OR+stocks+OR+oil+OR+crypto+OR+sanctions"
+     "+OR+%22executive+order%22)+when:1d&hl=en-US&gl=US&ceid=US:en"),
+    ("Trump – Fehér Ház rendeletek", "https://www.whitehouse.gov/presidential-actions/feed/"),
+    ("Trump – Fehér Ház hírek", "https://www.whitehouse.gov/news/feed/"),
     # A világ legnagyobb hír- és pénzügyi portáljai (RSS). Bármelyik kieshet: a hibát a
     # felület forrásonként mutatja, és a többi forrás tovább dolgozik.
     ("Bloomberg Markets", "https://feeds.bloomberg.com/markets/news.rss"),
@@ -445,7 +453,7 @@ def load_settings() -> Settings:
         web_search_tool=_str("CLAUDE_WEB_SEARCH_TOOL", "web_search_20260209"),
         sentinel_seconds=_int("SENTINEL_SECONDS", 20, 5, 600),
         market_seconds=_int("MARKET_SECONDS", 60, 10, 3600),
-        news_seconds=_int("NEWS_SECONDS", 180, 30, 3600),
+        news_seconds=_int("NEWS_SECONDS", 60, 30, 3600),
         search_minutes=_int("SEARCH_MINUTES", 180 if frugal else 60, 0, 1440),
         decision_min_gap_minutes=_int("DECISION_MIN_GAP_MINUTES", 10, 1, 1440),
         decision_max_per_hour=_int("DECISION_MAX_PER_HOUR", 2 if frugal else 4, 1, 60),
