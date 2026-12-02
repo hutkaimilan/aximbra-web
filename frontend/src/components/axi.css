@@ -60,6 +60,13 @@
   background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.16); animation: axiMsg .5s cubic-bezier(.16,1,.3,1) both; }
 @keyframes axiMsg { from { opacity: 0; transform: translate3d(0,8px,0); } to { opacity: 1; transform: none; } }
 
+.axi-sound { position: absolute; left: 14px; bottom: 14px; z-index: 7; display: inline-flex; align-items: center; gap: 8px;
+  padding: 9px 15px; border-radius: 40px; cursor: pointer; font: 600 12px var(--display); letter-spacing: .04em; color: #fff;
+  background: rgba(14,16,32,.78); border: 1px solid rgba(160,180,255,.35); backdrop-filter: blur(8px);
+  transition: border-color .2s, box-shadow .2s; }
+.axi-sound:hover, .axi-sound.on { border-color: var(--cyan); box-shadow: 0 0 22px rgba(0,233,255,.35); }
+.axi-sound.on { animation: axiBreath 1.6s ease-in-out infinite; }
+
 /* A telefonból kirepülő kártyák. */
 .axi-fly { position: absolute; left: 0; top: 0; z-index: 6; width: 0; height: 0; pointer-events: none; }
 .axi-chip { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 10px; white-space: nowrap;

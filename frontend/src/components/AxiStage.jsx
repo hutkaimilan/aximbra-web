@@ -68,6 +68,20 @@ export const AxiStage = () => {
   const flyRef = useRef(null);
   const [mode, setMode] = useState("pending"); // pending | live | still
   const [line, setLine] = useState(0);
+  const [sound, setSound] = useState(false);
+
+  // Hang csak kattintásra: a böngésző hangos automatikus lejátszást nem enged.
+  // Hangnál az eredeti (előre játszott) klip megy, hangtalanul a boomerang-hurok.
+  const toggleSound = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    const next = !sound;
+    v.muted = !next;
+    v.src = next ? "/media/axi-voice.mp4" : "/media/axi-loop.mp4";
+    v.currentTime = 0;
+    v.play().catch(() => {});
+    setSound(next);
+  };
 
   // A telefon kijelzőjén körbeforgó üzenetek (CSS-ből nem megy: szöveg cseréje).
   useEffect(() => {
@@ -266,6 +280,10 @@ export const AxiStage = () => {
             <canvas ref={canvasRef} className="axi-canvas" aria-hidden="true" />
             <div className="axi-shade" aria-hidden="true" />
           </div></div>
+        <button type="button" className={`axi-sound${sound ? " on" : ""}`} onClick={toggleSound}
+          aria-pressed={sound} data-testid="axi-sound">
+          {sound ? "🔊" : "🔇"} <span>{lang === "hu" ? (sound ? "Hang be" : "Hallgasd meg") : lang === "de" ? (sound ? "Ton an" : "Anhören") : (sound ? "Sound on" : "Listen")}</span>
+        </button>
         {/* A telefonból kirepülő kártyák: a telefon helyéhez kötve mozognak. */}
         <div className="axi-fly" ref={flyRef} aria-hidden="true">
           {[0, 1, 2].map((k) => (
