@@ -525,6 +525,11 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
     def relay_online() -> bool:
         return bool(relay_token()) and time.time() - state.get("relay_last_poll", 0) < RELAY_ONLINE_S
 
+    @app.get("/api/chat/status")
+    async def chat_status(req: Request):
+        need(req)
+        return state["chat"].status()
+
     @app.post("/api/chat")
     async def chat(body: ChatIn, req: Request):
         eng: Engine = need(req, True)

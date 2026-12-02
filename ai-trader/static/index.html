@@ -597,9 +597,22 @@ $("#chatForm").addEventListener("submit", async e => {
   e.preventDefault(); const txt = $("#chatIn").value.trim(); if (!txt) return;
   $("#chatIn").value = ""; addMsg("user", txt); $("#chatSend").disabled = true;
   const wait = el("div", {class: "msg assistant muted", text: "Gondolkodom…"}); $("#msgs").append(wait);
-  try { const r = await post("/api/chat", {message: txt}); wait.remove();
+  $("#msgs").scrollTop = $("#msgs").scrollHeight;
+  // Élő visszajelzés: ha az ingyenes AI-ra kell várni, a hátralévő másodperceket mutatja, különben az eltelt időt.
+  const t0 = Date.now(); let waitEnd = 0;
+  const tick = setInterval(() => {
+    const left = Math.ceil((waitEnd - Date.now()) / 1000);
+    wait.textContent = left > 0 ? `Várakozás: még ${left} mp (az ingyenes AI 45 mp-enként válaszol)…`
+                                : `Gondolkodom… ${Math.round((Date.now() - t0) / 1000)} mp`;
+  }, 1000);
+  const poll = setInterval(async () => {
+    const st = await api("/api/chat/status").catch(() => null);
+    if (st) waitEnd = st.wait_s > 0 ? Date.now() + st.wait_s * 1000 : 0;
+  }, 2000);
+  try { const r = await post("/api/chat", {message: txt}); clearInterval(tick); clearInterval(poll); wait.remove();
     if (r.relay) { lastChatId = Math.max(lastChatId, r.id); showRelayWait(); } else addMsg("assistant", r.text, r.proposals); }
-  catch (err) { wait.textContent = "Hiba: " + err.message; } finally { $("#chatSend").disabled = false; refresh(); }
+  catch (err) { clearInterval(tick); clearInterval(poll); wait.textContent = "Hiba: " + err.message; }
+  finally { clearInterval(tick); clearInterval(poll); $("#chatSend").disabled = false; refresh(); }
 });
 $("#chatIn").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chatForm").requestSubmit(); } });
 

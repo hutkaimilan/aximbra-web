@@ -102,3 +102,20 @@ def test_free_limit_is_waited_out_then_answered(settings, monkeypatch):
         c.post("/api/login", json={"password": "titok-123"})
         assert c.post("/api/chat", json={"message": "szia"}, headers=H).json()["text"] == "Kész."
         assert c.get("/api/ai/check").json()["chain"][0]["ok"] is True
+
+
+def test_waits_ahead_for_free_window_and_reports_countdown(settings):
+    import asyncio
+    import time as _t
+    comps, c = chat_app(settings, lambda req: answer("ok"))
+    chat = comps[5]
+    m = chat.chain[0][0].client.messages
+    m.next_ok_at = _t.time() + 2  # az előző válasz óta még nem telt le az ablak
+
+    async def go():
+        task = asyncio.create_task(m.create(messages=[{"role": "user", "content": "x"}], max_tokens=100))
+        await asyncio.sleep(0.3)
+        mid = chat.status()["wait_s"]
+        await task
+        return mid
+    assert asyncio.run(go()) >= 1 and chat.status()["wait_s"] == 0

@@ -17,6 +17,7 @@ import itertools
 import json
 import logging
 import re
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -178,6 +179,21 @@ class CompatMessages:
                  max_chars: int = 0):
         self.url, self.model, self.api_key, self.max_chars = url, model, api_key, max_chars
         self.http = client or httpx.AsyncClient(timeout=self.TIMEOUT)
+        # kulcs nélküli Pollinations: ~45 mp-enként egy válasz. Előre kivárjuk (nincs fölösleges elutasított kérés),
+        # és a felület a hátralévő másodperceket mutatja.
+        self.window_s = 45.0 if ("pollinations" in url and not api_key) else 0.0
+        self.next_ok_at = 0.0   # mikortól fogad újra kérést (time.time)
+        self.wait_until = 0.0   # ha éppen várunk: meddig
+
+    def wait_seconds(self) -> int:
+        return max(0, int(round(self.wait_until - time.time())))
+
+    async def _wait(self, until: float) -> None:
+        self.wait_until = until
+        try:
+            await asyncio.sleep(max(0.0, until - time.time()))
+        finally:
+            self.wait_until = 0.0
 
     async def create(self, *, max_tokens: int = 4096, messages: list, system: Any = None, tools: list | None = None,
                      output_config: dict | None = None, model: str | None = None, **_ignored) -> Any:
@@ -198,6 +214,11 @@ class CompatMessages:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = httpx.Request("POST", self.url)
+        ahead = self.next_ok_at - time.time()
+        if ahead > 0:
+            if ahead > self.MAX_WAIT_S:
+                raise _error(429, '{"error":{"message":"az ingyenes chat-AI most pihen"}}', req, {"retry-after": str(int(ahead) + 1)})
+            await self._wait(self.next_ok_at)
         for attempt in range(2):
             try:
                 r = await self.http.post(self.url, json=body, headers=headers, timeout=self.TIMEOUT)
@@ -211,15 +232,19 @@ class CompatMessages:
                     continue
                 raise anthropic.APIConnectionError(message=f"{type(e).__name__}: {e}"[:200], request=req) from e
             if r.status_code == 200:
+                if self.window_s:
+                    self.next_ok_at = time.time() + self.window_s
                 try:
                     return parse(r.json(), self.model)
                 except ValueError as e:
                     raise anthropic.APIConnectionError(message="érvénytelen válasz (nem JSON)", request=req) from e
             limited = r.status_code == 429 or (r.status_code == 402 and "limit" in r.text.lower())
             retry = _retry_after(r)
+            if limited:
+                self.next_ok_at = time.time() + retry + 1
             if attempt == 0 and (r.status_code >= 500 or (limited and retry <= self.MAX_WAIT_S)):
                 log.warning("chat-AI HTTP %s, újrapróbálom %s mp múlva", r.status_code, retry)
-                await asyncio.sleep(min(retry + 1, self.MAX_WAIT_S))
+                await self._wait(time.time() + min(retry + 1, self.MAX_WAIT_S))
                 continue
             log.warning("chat-AI HTTP %s: %s", r.status_code, r.text[:300].replace("\n", " "))
             if limited:

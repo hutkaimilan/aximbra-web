@@ -114,6 +114,15 @@ class Chat:
             web_tool,
         ]
 
+    def status(self) -> dict:
+        """A felületnek: dolgozik-e a chat, és ha az ingyenes AI-ra vár, hány másodperc van még hátra."""
+        wait = 0
+        for llm, _ in self.chain:
+            m = getattr(llm.client, "messages", None)
+            if m is not None and hasattr(m, "wait_seconds"):
+                wait = max(wait, m.wait_seconds())
+        return {"busy": self._lock.locked(), "wait_s": wait}
+
     async def reply(self, message: str) -> dict:
         message = message.strip()[:4000]
         if not message:
