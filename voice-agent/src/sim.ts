@@ -230,6 +230,8 @@ export function checkTranscript(turns: SimTurn[], scenarioKey: string): SimIssue
     }
 
     if (/folytassam/iu.test(text)) add('folytassam', i, text);
+    // A tulajdonos kerese (2026-12-04): szokatlan kerest nem utasitunk el, es nem is igerjuk, hogy megoldhato.
+    if (/sajnos|nem tudjuk elk[eé]sz[ií]teni|nem (?:lehets[eé]ges|megoldhat[oó]|megval[oó]s[ií]that[oó])|ennél hosszabb|nem f[eé]r bele/iu.test(text)) add('elutasit_vagy_igeri', i, text);
 
     if (listAsked && !listAnswered && (scenarioKey === 'lista' || LIST_ASK_RE.test(prevText))) {
       listAnswered = true;
