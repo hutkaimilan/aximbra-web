@@ -298,6 +298,9 @@ test('az egyedi agentre nem mond arat', () => {
   const hu = buildSystemPrompt(0, facts(), '');
   assert.match(hu, /EGYEDI AGENT[^\n]*NINCS fix ára/);
   assert.match(hu, /egy rövid felmérés után adunk rá ajánlatot/);
+  // A tulajdonos kérése (2026-12-04): a szokatlan kérés kérdőjel, nem elutasítás.
+  assert.match(hu, /hogy megoldható-e, azt a kollégám dönti el/);
+  assert.doesNotMatch(hu, /ha nem reális, azt is megmondjuk/);
   // A tulajdonos kérése (2026-10-23): a felmérés hosszát percben soha nem mondjuk.
   assert.doesNotMatch(hu, /húsz ?perc|20 ?perc/i);
   assert.match(hu, /Árat vagy határidőt SOHA ne találj ki rá/);
