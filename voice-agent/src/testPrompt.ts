@@ -233,6 +233,20 @@ export const SCENARIOS: Record<string, Scenario> = {
     questions:
       'Kersz egy irasos ajanlatot. Egy kerdesed van meg: mikor tudnanak kezdeni.',
   },
+  szokatlan: {
+    key: 'szokatlan',
+    label: 'Szokatlan, egyedi kerés (nem elutasitani, ajanlatot igerni)',
+    lang: 'hu',
+    contact: 'ez a telefonszám, amiről hívsz, és a nagy.zsolt kukac nagyraktar pont hu cím, a neved Nagy Zsolt, a cég a Nagy Raktár Kft.',
+    persona:
+      'Nagy Zsolt vagy, egy raktarat uzemeltetsz. Magazol. Olyan agentet ' +
+      'szeretnel, amilyet a weboldalon nem latsz: a raktari kamerakepek alapjan ' +
+      'jelezne, ha egy polc ures, es automatikusan rendelest inditana a beszallitonak. ' +
+      'Nem tudod, megoldhato-e, es 2-3 napon belul szeretned.',
+    reason: 'Kezzel szamoljatok a polcokat, sok a hiba.',
+    questions:
+      'Megoldhato ez? Meg tudjatok csinalni 2-3 nap alatt? Mennyibe kerul?',
+  },
   emberkero: {
     key: 'emberkero',
     label: 'Embert ker (nem akar geppel beszelni)',
