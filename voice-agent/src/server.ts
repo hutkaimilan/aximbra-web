@@ -1057,6 +1057,10 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
         let winner: AbortController | null = null;
         let fallbackLaunched = false;
         let retried = false;
+        // Ujrakiserlet-korok, ha az osszes modell gyorsan hibazott (503/429):
+        // a szolgaltato tulterheltsege jellemzoen masodpercekig tart, a hivonak
+        // jobb egy fel-masfel masodperc kesleltetes, mint a hibauzenet.
+        let rounds = 0;
         let settled = false;
         let lastErr: unknown = new Error('nem indult modellkeres');
         let hedgeTimer: NodeJS.Timeout | null = null;
@@ -1122,7 +1126,10 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
                 hedge('hiba');
                 return;
               }
-              if (live.every((a) => a.done)) finish(() => reject(lastErr));
+              if (live.every((a) => a.done)) {
+                if (retryRound()) return;
+                finish(() => reject(lastErr));
+              }
             })
             .finally(() => ac.signal.removeEventListener('abort', forward));
         };
@@ -1150,6 +1157,26 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             retried = true;
             launch(undefined, HEDGE_TIMEOUT_MS, 'fo-2');
           }
+        };
+
+        /**
+         * Ha minden eddigi kiserlet hibaval allt le, es meg van ido a hataridobol,
+         * rovid varakozas utan ujra probaljuk: a fo modellt, es ha be van allitva,
+         * a harmadik modellt (FALLBACK_MODEL_2) is. Legfeljebb ket kor.
+         * Igaz, ha ujrakiserlet indul.
+         */
+        const retryRound = (): boolean => {
+          if (settled || winner || ac.signal.aborted) return false;
+          if (rounds >= 2) return false;
+          rounds += 1;
+          const round = rounds;
+          console.warn(`[ws] minden modell hibazott, ujra probalom (${round}. kor) callSid=${s.callSid}`);
+          setTimeout(() => {
+            if (settled || winner || ac.signal.aborted) return;
+            launch(undefined, HEDGE_TIMEOUT_MS, `ujra${round}-fo`);
+            if (cfg.fallbackModel2) launch(cfg.fallbackModel2, HEDGE_TIMEOUT_MS, `ujra${round}-3`);
+          }, 500 * round);
+          return true;
         };
 
         hedgeTimer = setTimeout(() => hedge('lassu'), HEDGE_AFTER_MS);

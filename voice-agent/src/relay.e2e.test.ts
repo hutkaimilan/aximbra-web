@@ -133,6 +133,7 @@ async function turn(
   primary: string,
   fallback: string,
   listenMs: number,
+  extraEnv: Record<string, string> = {},
 ): Promise<Array<{ text: string; at: number }> & { closedByServer?: boolean }> {
   const child: ChildProcess = spawn(process.execPath, [path.join(HERE, 'server.js')], {
     cwd: HERE,
@@ -151,6 +152,7 @@ async function turn(
       TWILIO_ACCOUNT_SID: 'ACe2e0123456789abcdef0123456789ab',
       PUBLIC_HOSTNAME: 'voice.e2e-test.example',
       MAX_CALLS_PER_DAY: '100',
+      ...extraEnv,
     },
   });
   const exited = new Promise<void>((ok) => child.once('exit', () => ok()));
@@ -225,6 +227,13 @@ test('a fo modell hibaja: a tartalek azonnal indul', async () => {
 test('mindket modell hibazik: a hivo a hibauzenetet hallja, nem csendet', async () => {
   const got = await turn('hiba', 'hiba', 3_000);
   assert.match(said(got), /megszakadt a kapcsolat/i, `nincs hibauzenet: ${JSON.stringify(got)}`);
+});
+
+test('fo es tartalek is 503: az ujrakiserlet a harmadik modellel megszolal, nem hibauzenet', async () => {
+  const got = await turn('hiba', 'hiba', 4_000, { FALLBACK_MODEL_2: 'gyors' });
+  assert.doesNotMatch(said(got), /megszakadt a kapcsolat/i, `hibauzenet jott: ${JSON.stringify(got)}`);
+  const answer = firstAt(got, /e-mail rendező/);
+  assert.ok(answer !== undefined && answer < 2_500, `a harmadik modell ${answer} ms utan szolalt meg: ${JSON.stringify(got)}`);
 });
 
 test('fejlec van, token nincs: a tartalek beszel, nem nema a vonal', async () => {

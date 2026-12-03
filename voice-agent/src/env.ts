@@ -52,6 +52,8 @@ export interface Env {
    * idotullepes). Ures = ugyanazzal a modellel probalkozunk ujra.
    */
   fallbackModel: string;
+  /** Harmadik modell az ujrakiserletekhez (opcionalis): ha a fo es a tartalek is 503/429-et ad. */
+  fallbackModel2: string;
   twilioAuthToken: string;
   publicHostname: string;
   validateSignature: boolean;
@@ -167,6 +169,7 @@ export function env(): Env {
     model: optional('VOICE_MODEL', 'gpt-4.1-mini'),
     auxModel: optional('AUX_MODEL', ''),
     fallbackModel: optional('FALLBACK_MODEL', ''),
+    fallbackModel2: optional('FALLBACK_MODEL_2', ''),
 
     // A signature-ellenorzeshez az auth token kell (nem az API secret).
     twilioAuthToken,
