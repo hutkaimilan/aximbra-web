@@ -1,19 +1,10 @@
-import pygame
-import sys
-from pygame.colordict import THECOLORS
+import tkinter as tk
 
-pygame.init()
-clock = pygame.time.Clock()
-WIDTH, HEIGHT = 600, 600
-screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("Tic Tac Toe")
+# Tic Tac Toe - semmit nem kell hozzá telepíteni, a tkinter benne van a Pythonban
 
-CELL_SIZE = 200
-PLAYER_RADIUS = 15
-PLAYER_SPEED = 5
-
-player_x = WIDTH // 2
-player_y = HEIGHT // 2
+ablak = tk.Tk()
+ablak.title("Tic Tac Toe")
+ablak.resizable(False, False)
 
 # a tábla 9 mezője, "" = üres
 board = ["", "", "", "", "", "", "", "", ""]
@@ -29,99 +20,81 @@ WIN_LINES = [
 ]
 
 
-def check_winner(board: list) -> str:
-    """Visszaadja a nyertest ("X" vagy "O"), ha nincs nyertes, üres stringet"""
+def check_winner(board: list) -> list:
+    """Visszaadja a nyerő sort (3 index), ha nincs nyertes, üres listát"""
     for line in WIN_LINES:
         a = board[line[0]]
         b = board[line[1]]
         c = board[line[2]]
         if a == b and b == c:
             if a == "X" or a == "O":
-                return a
-    return ""
+                return line
+    return []
 
 
-running = True
+def kattintas(index: int):
+    """Ez fut le, ha rákattintunk egy mezőre"""
+    global current_player, lepesek, vege
 
-while running:
-    for event in pygame.event.get():
-        if event.type == pygame.QUIT:
-            running = False
+    if vege == True:
+        return
+    if board[index] == "X" or board[index] == "O":
+        return  # foglalt mező
 
-    keys = pygame.key.get_pressed()
-    if keys[pygame.K_LEFT]:
-        player_x -= PLAYER_SPEED
-    if keys[pygame.K_RIGHT]:
-        player_x += PLAYER_SPEED
-    if keys[pygame.K_DOWN]:
-        player_y += PLAYER_SPEED
-    if keys[pygame.K_UP]:
-        player_y -= PLAYER_SPEED
+    board[index] = current_player
+    lepesek += 1
 
-    if player_x < PLAYER_RADIUS:
-        player_x = PLAYER_RADIUS
-    if player_x > WIDTH - PLAYER_RADIUS:
-        player_x = WIDTH - PLAYER_RADIUS
-    if player_y < PLAYER_RADIUS:
-        player_y = PLAYER_RADIUS
-    if player_y > HEIGHT - PLAYER_RADIUS:
-        player_y = HEIGHT - PLAYER_RADIUS
+    if current_player == "X":
+        gombok[index].config(text="X", fg="red")
+    else:
+        gombok[index].config(text="O", fg="blue")
 
-    # SPACE: jel lerakása arra a mezőre, ahol a játékos áll
-    if keys[pygame.K_SPACE] and vege == False:
-        oszlop = player_x // CELL_SIZE
-        sor = player_y // CELL_SIZE
-        index = sor * 3 + oszlop
-
-        if board[index] == "":
-            board[index] = current_player
-            lepesek += 1
-
-            winner = check_winner(board)
-            if winner == "X" or winner == "O":
-                print(f"{winner} nyert!")
-                pygame.display.set_caption(f"{winner} nyert! - R = új játék")
-                vege = True
-            elif lepesek == 9:
-                print("Döntetlen!")
-                pygame.display.set_caption("Döntetlen! - R = új játék")
-                vege = True
-            else:
-                if current_player == "X":
-                    current_player = "O"
-                else:
-                    current_player = "X"
-                pygame.display.set_caption(f"Tic Tac Toe - {current_player} jön")
-
-    # R: új játék
-    if keys[pygame.K_r]:
-        board = ["", "", "", "", "", "", "", "", ""]
-        current_player = "X"
-        lepesek = 0
-        vege = False
-        pygame.display.set_caption("Tic Tac Toe - X jön")
-
-    screen.fill(THECOLORS['darkgreen'])
-
-    # mezők kirajzolása
-    for i, mezo in enumerate(board):
-        sor = i // 3
-        oszlop = i - sor * 3
-        x = oszlop * CELL_SIZE + CELL_SIZE // 2
-        y = sor * CELL_SIZE + CELL_SIZE // 2
-
-        if mezo == "X":
-            pygame.draw.circle(screen, THECOLORS['red'], (x, y), 70)
-        elif mezo == "O":
-            pygame.draw.circle(screen, THECOLORS['blue'], (x, y), 70)
+    nyero_sor = check_winner(board)
+    if len(nyero_sor) == 3:
+        for i in nyero_sor:
+            gombok[i].config(bg="yellow")
+        felirat.config(text=f"{current_player} nyert!")
+        vege = True
+    elif lepesek == 9:
+        felirat.config(text="Döntetlen!")
+        vege = True
+    else:
+        if current_player == "X":
+            current_player = "O"
         else:
-            pygame.draw.circle(screen, THECOLORS['white'], (x, y), 10)
+            current_player = "X"
+        felirat.config(text=f"{current_player} jön")
 
-    # a játékos (ezzel választunk mezőt)
-    pygame.draw.circle(screen, THECOLORS['yellow'], (player_x, player_y), PLAYER_RADIUS)
 
-    pygame.display.flip()
-    clock.tick(60)
+def uj_jatek():
+    """Mindent visszaállít az elejére"""
+    global current_player, lepesek, vege
 
-pygame.quit()
-sys.exit()
+    for i in range(9):
+        board[i] = ""
+        gombok[i].config(text="", bg="white")
+    current_player = "X"
+    lepesek = 0
+    vege = False
+    felirat.config(text="X jön")
+
+
+# felül a felirat: ki jön / ki nyert
+felirat = tk.Label(ablak, text="X jön", font=("Arial", 24, "bold"))
+felirat.grid(row=0, column=0, columnspan=3, pady=10)
+
+# a 9 mező (gombok)
+gombok = []
+for i in range(9):
+    sor = i // 3
+    oszlop = i - sor * 3
+    gomb = tk.Button(ablak, text="", font=("Arial", 48, "bold"), width=3, height=1,
+                     bg="white", command=lambda i=i: kattintas(i))
+    gomb.grid(row=sor + 1, column=oszlop, padx=3, pady=3)
+    gombok.append(gomb)
+
+# alul az új játék gomb
+uj_gomb = tk.Button(ablak, text="Új játék", font=("Arial", 18), command=uj_jatek)
+uj_gomb.grid(row=4, column=0, columnspan=3, pady=10)
+
+ablak.mainloop()
