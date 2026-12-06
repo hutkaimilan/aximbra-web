@@ -7,13 +7,17 @@ from pygame.colordict import THECOLORS
 
 pygame.init()
 
-WIDTH, HEIGHT = 600, 600
+WIDTH, HEIGHT = 600, 720
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("Tic Tac Toe - X jön")
+pygame.display.set_caption("Tic Tac Toe")
 clock = pygame.time.Clock()
 
 CELL_SIZE = 200
 RADIUS = 70
+
+# betűtípusok a kiíráshoz
+font_nagy = pygame.font.SysFont("arial", 36, bold=True)
+font_kicsi = pygame.font.SysFont("arial", 22)
 
 # a tábla 9 mezője, "" = üres
 board = ["", "", "", "", "", "", "", "", ""]
@@ -21,6 +25,7 @@ current_player = "X"
 lepesek = 0
 vege = False
 nyero_sor = []
+uzenet = "X jön"
 
 # a kijelölt mező
 sel_sor = 1
@@ -45,6 +50,12 @@ def check_winner(board: list) -> list:
                 return line
     return []
 
+
+# vezérlés kiírása a terminálba is
+print("VEZÉRLÉS:")
+print("  Nyilak - mező kiválasztása (zöld)")
+print("  SPACE  - jel lerakása (X = piros, O = kék)")
+print("  R      - új játék")
 
 running = True
 while running:
@@ -73,18 +84,18 @@ while running:
                     nyero_sor = check_winner(board)
                     if len(nyero_sor) > 0:
                         print(f"{current_player} nyert!")
-                        pygame.display.set_caption(f"{current_player} nyert! - R = új játék")
+                        uzenet = f"{current_player} nyert!"
                         vege = True
                     elif lepesek == 9:
                         print("Döntetlen!")
-                        pygame.display.set_caption("Döntetlen! - R = új játék")
+                        uzenet = "Döntetlen!"
                         vege = True
                     else:
                         if current_player == "X":
                             current_player = "O"
                         else:
                             current_player = "X"
-                        pygame.display.set_caption(f"Tic Tac Toe - {current_player} jön")
+                        uzenet = f"{current_player} jön"
 
             # új játék
             if event.key == pygame.K_r:
@@ -93,7 +104,7 @@ while running:
                 lepesek = 0
                 vege = False
                 nyero_sor = []
-                pygame.display.set_caption("Tic Tac Toe - X jön")
+                uzenet = "X jön"
 
     screen.fill(THECOLORS["black"])
 
@@ -118,6 +129,13 @@ while running:
             pygame.draw.circle(screen, THECOLORS["red"], center, RADIUS)
         elif mezo == "O":
             pygame.draw.circle(screen, THECOLORS["blue"], center, RADIUS)
+
+    # alul: ki jön / ki nyert, és a vezérlés
+    felirat = font_nagy.render(uzenet, True, THECOLORS["white"])
+    screen.blit(felirat, (20, 610))
+
+    vezerles = font_kicsi.render("Nyilak: mező választás   SPACE: lerakás   R: új játék", True, THECOLORS["lightgray"])
+    screen.blit(vezerles, (20, 670))
 
     pygame.display.flip()
     clock.tick(60)
