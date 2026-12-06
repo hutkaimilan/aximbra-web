@@ -80,17 +80,26 @@ while running:
             winner = check_winner(board)
             if winner == "X" or winner == "O":
                 print(f"{winner} nyert!")
+                pygame.display.set_caption(f"{winner} nyert! - R = új játék")
                 vege = True
             elif lepesek == 9:
                 print("Döntetlen!")
+                pygame.display.set_caption("Döntetlen! - R = új játék")
                 vege = True
             else:
                 if current_player == "X":
                     current_player = "O"
                 else:
                     current_player = "X"
+                pygame.display.set_caption(f"Tic Tac Toe - {current_player} jön")
 
-            pygame.display.set_caption(f"Tic Tac Toe - {current_player} jön")
+    # R: új játék
+    if keys[pygame.K_r]:
+        board = ["", "", "", "", "", "", "", "", ""]
+        current_player = "X"
+        lepesek = 0
+        vege = False
+        pygame.display.set_caption("Tic Tac Toe - X jön")
 
     screen.fill(THECOLORS['darkgreen'])
 
