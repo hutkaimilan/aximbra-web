@@ -74,6 +74,24 @@ CONTENT = {
 }
 
 
+# Idegen nyelvű oldalhoz idegen nyelvű modellválasz kell: a nyelvőr a magyar
+# szöveget nem magyar oldalon visszadobja.
+ANALYSIS_EN = {**ANALYSIS, "language": "en", "what_they_do": "A bistro in Szeged with table bookings and events.",
+               "audience": "guests in Szeged", "repetitive_work": ["Taking bookings by phone"],
+               "observation": {**ANALYSIS["observation"], "insight": "Most bookings come in by phone."},
+               "main_agent": {"id": "phone", "reason": "Bookings come in by phone.",
+                              "what_it_does": "Takes the booking calls and sends a summary."},
+               "secondary_agents": [{"id": "email", "reason": "At weekends guests book by e-mail."}]}
+CONTENT_EN = {**CONTENT, "hero_subtitle": "An AI receptionist takes the booking calls.",
+              "agent_pitch": "Answers the phone and records the booking.", "agent_steps": ["Answers", "Records", "Sends"],
+              "demo": {"title": "A booking call", "intro": "Listen to it.", "summary": "Booking: 4 people, Friday 19:00.",
+                       "items": [{"subtitle": "caller", "body": "Hello, I would like to book a table."},
+                                 {"subtitle": "agent", "body": "How many people, and when?"},
+                                 {"subtitle": "caller", "body": "Four people, Friday at seven."},
+                                 {"subtitle": "agent", "body": "Booked, I am sending a confirmation."}]},
+              "roi": {"hours_per_month": 25, "hourly_rate_huf": 7000, "assumptions": ["300 calls a month"]}}
+
+
 def fake_llm(analysis=None, content=CONTENT, analyses=None, contents=None):
     """ask(): az elemző és a tartalomíró prompt alapján más-más választ ad."""
     seen = []
@@ -292,7 +310,7 @@ def test_every_catalog_kind_has_a_demo_spec_and_the_ui_is_complete():
 
 
 def test_untranslated_names_fall_back_to_english_not_hungarian():
-    page, _ = build(lang="fr")
+    page, _ = build(ANALYSIS_EN, lang="fr", content=CONTENT_EN)
     assert page["agent"]["name"] == "AI phone receptionist" and page["agent"]["lead_text"] == "on quote"
     assert page["secondary"][0]["name"] == "Email triage agent"
 
@@ -417,9 +435,9 @@ def test_saved_decision_wins():
 
 
 def test_other_language_gets_translated_ui_and_names():
-    content = dict(CONTENT, ui={"cta": "Schreiben Sie uns", "title": "Was ein KI-Agent bei Kert Bisztró tun würde"},
+    content = dict(CONTENT_EN, ui={"cta": "Schreiben Sie uns", "title": "Was ein KI-Agent bei Kert Bisztró tun würde"},
                    agent_names={"phone": "KI-Telefonrezeption"}, price_text="Preis: nach Angebot", lead_text="nach Angebot")
-    page, seen = build(lang="de", content=content)
+    page, seen = build(ANALYSIS_EN, lang="de", content=content)
     assert page["lang"] == "de" and "UI_SOURCE" in seen[1]
     assert page["ui"]["cta"] == "Schreiben Sie uns" and page["ui"]["months"] == "months"
     assert page["title"] == "Was ein KI-Agent bei Kert Bisztró tun würde"
@@ -463,7 +481,7 @@ def test_generic_page_falls_back_to_fixed_content_when_the_model_fails():
 
 def test_javascript_only_site_gives_generic_page():
     site = {"https://kertbisztro.hu/": '<html lang="de"><body><div id="root"></div><script>app()</script></body></html>'}
-    page, seen = build(site=site)
+    page, seen = build(site=site, content=CONTENT_EN)
     assert page["generic"] and page["lang"] == "de" and "NO website could be read" in seen[0]
 
 
@@ -772,3 +790,50 @@ def test_ensure_extra_rejects_translation_with_hungarian_left_in(tmp_path, monke
     out = demopage.ensure_extra("sl", ask, json.loads)
     assert out and out["lead.support"].endswith("(sl)") and len(calls) == 2
     assert demopage.cached_extra("sl") == out
+
+
+
+# ---- nyelvőr ------------------------------------------------------------------
+
+def test_hungarian_content_on_a_foreign_page_is_sent_back_and_fixed():
+    page, seen = build(ANALYSIS_EN, lang="nl", contents=[CONTENT, CONTENT_EN])
+    assert page["lang"] == "nl" and page["hero_subtitle"] == CONTENT_EN["hero_subtitle"]
+    assert any("another language" in p for p in seen)
+
+
+def test_hungarian_analysis_on_a_foreign_page_is_sent_back():
+    page, seen = build(lang="sk", analyses=[ANALYSIS, ANALYSIS_EN], content=CONTENT_EN)
+    assert page["agent"]["reason"] == "Bookings come in by phone."
+
+
+def test_english_demo_on_a_hungarian_page_is_sent_back():
+    page, seen = build(contents=[CONTENT_EN, CONTENT])
+    assert page["lang"] == "hu" and page["demo"]["items"][0]["body"] == "Jó napot, asztalt foglalnék."
+
+
+def test_language_detectors():
+    assert demopage.looks_hungarian("De e-mailagent stelt de sürgősséget vast")
+    assert demopage.looks_hungarian("De Ügyfélszolgálati agent antwoordt")
+    assert not demopage.looks_hungarian("Webová stránka obsahuje rozsiahlu sekciu venovanú riešeniu situácií", "sk")
+    assert not demopage.looks_hungarian("Tvrtka prima upite putem kontakt obrazaca i e-mail adresa", "hr")
+    assert not demopage.looks_hungarian("Wij verwerken uw coördinatie en café-bestellingen snel", "nl")
+    assert not demopage.looks_hungarian("Vi hjälper er med kundtjänst och bokningar i Malmö", "sv")
+    assert not demopage.looks_hungarian("Nous répondons à vos questions sur les commandes", "fr")
+    assert demopage.looks_hungarian("Felveszi a foglalási hívásokat", "nl")
+    assert demopage.looks_hungarian("pripremiti E-mail rendező nacrte", "hr")
+    assert demopage.looks_english("Thank you for your inquiry, we will get back to you")
+    assert not demopage.looks_english("Köszönjük a megkeresést, hamarosan válaszolunk")
+
+
+def test_localize_page_replaces_english_catalog_text_when_translation_exists():
+    import demopage
+    page = {"lang": "ro", "ui": {}, "agent": {"id": "support", "name": "Customer support agent",
+            "price_text": "HUF 1.5–4M", "lead_text": "4–7 weeks"}, "secondary": [{"id": "email", "name": "Email triage agent"}]}
+    extra = {"name.support": "Agent de asistență clienți", "price.support": "1,5–4 mil. HUF",
+             "lead.support": "4–7 săptămâni", "name.email": "Agent de sortare e-mail"}
+    out = demopage.localize_page(page, extra)
+    assert out["agent"]["name"] == "Agent de asistență clienți" and out["agent"]["lead_text"] == "4–7 săptămâni"
+    assert out["agent"]["price_text"] == "1,5–4 mil. HUF" and out["secondary"][0]["name"] == "Agent de sortare e-mail"
+    en = demopage.localize_page({"lang": "en", "ui": {}, "agent": {"id": "support", "name": "Customer support agent",
+                                 "price_text": "HUF 1.5–4M", "lead_text": "4–7 weeks"}, "secondary": []}, extra)
+    assert en["agent"]["name"] == "Customer support agent"

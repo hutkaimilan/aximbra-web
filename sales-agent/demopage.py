@@ -198,8 +198,13 @@ def localize_page(data: dict, extra: dict | None) -> dict:
     def fix(kind: str, aid: str, cur):
         if aid not in CATALOG:
             return cur
-        want = tr.get(f"{kind}.{aid}") or CATALOG[aid][f"{kind}_en"]
-        return want if (not cur or _is_hu_text(cur)) else cur
+        en = CATALOG[aid][f"{kind}_en"]
+        want = tr.get(f"{kind}.{aid}") or en
+        # Magyar vagy hiányzó: csere. Angol katalógus-alak idegen nyelvű oldalon,
+        # ha már van fordítás: szintén csere (a régi oldalakon angolul maradt).
+        if not cur or _is_hu_text(cur) or (code != "en" and cur == en):
+            return want
+        return cur
     agent = data.get("agent")
     if isinstance(agent, dict):
         aid = agent.get("id") or ""
@@ -237,64 +242,64 @@ class ModelError(DemoError):
 CATALOG = {
     "email": {"name": "E-mail rendező", "name_en": "Email triage agent", "price_en": "HUF 150–400k", "lead_en": "2–3 weeks", "price": "150–400 ezer Ft", "price_min": 150_000, "price_max": 400_000,
               "lead": "2–3 hét", "demo": "https://aximbra.hu/demo/email-agent", "kind": "inbox",
-              "does": "Beérkező leveleket kategorizál, sürgősséget állapít meg, továbbít és válaszvázlatot ír."},
+              "does": "Beérkező leveleket kategorizál, sürgősséget állapít meg, továbbít és válaszvázlatot ír.", "does_en": "Categorises incoming e-mails, sets their urgency, routes them and drafts replies."},
     "lead": {"name": "Érdeklődő-minősítő", "name_en": "Lead qualifier", "price_en": "HUF 400k–1.2M", "lead_en": "2–3 weeks", "price": "400 ezer–1,2 millió Ft", "price_min": 400_000,
              "price_max": 1_200_000, "lead": "2–3 hét", "demo": "https://aximbra.hu/agent/erdeklodo-minosito?demo=1",
              "kind": "leads",
-             "does": "Beérkező érdeklődőket/ajánlatkéréseket pontoz, minősít, kiegészíti adatokkal és a megfelelő "
+             "does": "Beérkező érdeklődőket/ajánlatkéréseket pontoz, minősít, kiegészíti adatokkal és a megfelelő ", "does_en": "Scores and qualifies incoming leads and quote requests, enriches them with data and routes them to the right person."
                      "emberhez irányítja."},
     "admin": {"name": "Belső admin agent", "name_en": "Internal admin agent", "price_en": "HUF 150–400k", "lead_en": "2–3 weeks", "price": "150–400 ezer Ft", "price_min": 150_000, "price_max": 400_000,
               "lead": "2–3 hét", "demo": None, "kind": "timeline",
-              "does": "Ismétlődő belső adminisztrációt végez: táblázatok, nyilvántartások, időpontok, emlékeztetők, "
+              "does": "Ismétlődő belső adminisztrációt végez: táblázatok, nyilvántartások, időpontok, emlékeztetők, ", "does_en": "Does repetitive internal admin: spreadsheets, registers, appointments, reminders, data entry."
                       "adatrögzítés."},
     "research": {"name": "Kutatási monitor", "name_en": "Research monitor", "price_en": "HUF 150–400k", "lead_en": "2–3 weeks", "price": "150–400 ezer Ft", "price_min": 150_000, "price_max": 400_000,
                  "lead": "2–3 hét", "demo": None, "kind": "report",
-                 "does": "Folyamatosan figyel forrásokat (piac, versenytársak, pályázatok, jogszabályok, hírek) és "
+                 "does": "Folyamatosan figyel forrásokat (piac, versenytársak, pályázatok, jogszabályok, hírek) és ", "does_en": "Continuously monitors sources (market, competitors, tenders, regulations, news) and sends summaries."
                          "összefoglalót küld."},
     "content": {"name": "Tartalom-agent", "name_en": "Content agent", "price_en": "HUF 400k–1.2M", "lead_en": "2 weeks", "price": "400 ezer–1,2 millió Ft", "price_min": 400_000,
                 "price_max": 1_200_000, "lead": "2 hét", "demo": None, "kind": "drafts",
-                "does": "Tartalmat készít: posztok, hírlevelek, termékleírások, blogcikkek vázlatai a cég hangján."},
+                "does": "Tartalmat készít: posztok, hírlevelek, termékleírások, blogcikkek vázlatai a cég hangján.", "does_en": "Drafts content in the company's voice: posts, newsletters, product descriptions, blog articles."},
     "webshop": {"name": "Webshop-asszisztens", "name_en": "Webshop assistant", "price_en": "HUF 600k–1.5M", "lead_en": "2–4 weeks", "price": "600 ezer–1,5 millió Ft", "price_min": 600_000,
                 "price_max": 1_500_000, "lead": "2–4 hét", "demo": "https://aximbra.hu/demo/webshop#ugyfelszolgalat",
                 "kind": "chat",
-                "does": "Online áruházban válaszol a vásárlói kérdésekre, terméket ajánl, rendelésállapotot ad, "
+                "does": "Online áruházban válaszol a vásárlói kérdésekre, terméket ajánl, rendelésállapotot ad, ", "does_en": "Answers shoppers' questions in an online store, recommends products, gives order status, handles returns."
                         "visszáruzást kezel."},
     "sales": {"name": "Értékesítő agent", "name_en": "Sales agent", "price_en": "HUF 600k–1.5M", "lead_en": "2–4 weeks", "price": "600 ezer–1,5 millió Ft", "price_min": 600_000,
               "price_max": 1_500_000, "lead": "2–4 hét", "demo": None, "kind": "leads",
-              "does": "Ajánlatot készít, utánkövet, személyre szabott megkereséseket ír, kezeli az értékesítési "
+              "does": "Ajánlatot készít, utánkövet, személyre szabott megkereséseket ír, kezeli az értékesítési ", "does_en": "Prepares offers, follows up, writes personalised outreach and handles the steps of the sales process."
                       "folyamat lépéseit."},
     "it": {"name": "IT-üzemeltető agent", "name_en": "IT operations agent", "price_en": "HUF 600k–2M", "lead_en": "3–5 weeks", "price": "600 ezer–2 millió Ft", "price_min": 600_000,
            "price_max": 2_000_000, "lead": "3–5 hét", "demo": None, "kind": "inbox",
-           "does": "IT-jegyeket kezel, rendszereket monitoroz, riaszt, rutinszerű üzemeltetési feladatokat végez."},
+           "does": "IT-jegyeket kezel, rendszereket monitoroz, riaszt, rutinszerű üzemeltetési feladatokat végez.", "does_en": "Handles IT tickets, monitors systems, raises alerts and performs routine operations tasks."},
     "nis2": {"name": "NIS2-megfelelési agent", "name_en": "NIS2 compliance agent", "price_en": "HUF 600k–2M", "lead_en": "3–6 weeks", "price": "600 ezer–2 millió Ft", "price_min": 600_000,
              "price_max": 2_000_000, "lead": "3–6 hét", "demo": None, "kind": "report",
-             "does": "Bizonyítékot gyűjt a NIS2-audithoz, nyilvántartja a kontrollokat és hiányosságokat "
+             "does": "Bizonyítékot gyűjt a NIS2-audithoz, nyilvántartja a kontrollokat és hiányosságokat ", "does_en": "Collects evidence for the NIS2 audit, tracks controls and gaps (it does not protect against attacks)."
                      "(támadás ellen nem véd)."},
     "recruit": {"name": "Toborzási agent", "name_en": "Recruitment agent", "price_en": "HUF 1.7–3.9M", "lead_en": "3–4 weeks + legal review", "price": "1,7–3,9 millió Ft", "price_min": 1_700_000,
                 "price_max": 3_900_000, "lead": "3–4 hét + jogi átnézés", "demo": None, "kind": "leads",
-                "does": "Önéletrajzokat előszűr, jelölteket rangsorol, interjúidőpontot egyeztet, álláshirdetést "
+                "does": "Önéletrajzokat előszűr, jelölteket rangsorol, interjúidőpontot egyeztet, álláshirdetést ", "does_en": "Pre-screens CVs, ranks candidates, schedules interviews and drafts job ads."
                         "fogalmaz."},
     "docs": {"name": "Dokumentum-elemző", "name_en": "Document analyser", "price_en": "HUF 2–4M", "lead_en": "4–5 weeks", "price": "2–4 millió Ft", "price_min": 2_000_000, "price_max": 4_000_000,
              "lead": "4–5 hét", "demo": "https://aximbra.hu/agent/dokumentum-elemzo?demo=1", "kind": "document",
-             "does": "Szerződéseket, ajánlatokat, műszaki vagy jogi dokumentumokat olvas, kiemeli a kockázatos "
+             "does": "Szerződéseket, ajánlatokat, műszaki vagy jogi dokumentumokat olvas, kiemeli a kockázatos ", "does_en": "Reads contracts, offers, technical or legal documents, highlights risky clauses and extracts data."
                      "pontokat, adatot kinyer."},
     "finance": {"name": "Pénzügyi asszisztens", "name_en": "Finance assistant", "price_en": "HUF 2–4M", "lead_en": "4–6 weeks", "price": "2–4 millió Ft", "price_min": 2_000_000,
                 "price_max": 4_000_000, "lead": "4–6 hét", "demo": None, "kind": "report",
-                "does": "Számlákat dolgoz fel, egyeztet, kintlévőséget követ, pénzügyi riportot készít."},
+                "does": "Számlákat dolgoz fel, egyeztet, kintlévőséget követ, pénzügyi riportot készít.", "does_en": "Processes invoices, reconciles, follows up receivables and prepares financial reports."},
     "support": {"name": "Ügyfélszolgálati agent", "name_en": "Customer support agent", "price_en": "HUF 1.5–4M", "lead_en": "4–7 weeks", "price": "1,5–4 millió Ft", "price_min": 1_500_000,
                 "price_max": 4_000_000, "lead": "4–7 hét", "demo": None, "kind": "chat",
-                "does": "Ügyfélkérdésekre válaszol több csatornán (chat, e-mail), jegyet nyit, eszkalál emberhez."},
+                "does": "Ügyfélkérdésekre válaszol több csatornán (chat, e-mail), jegyet nyit, eszkalál emberhez.", "does_en": "Answers customer questions on several channels (chat, e-mail), opens tickets and escalates to a human."},
     "multi": {"name": "Multi-agent rendszer", "name_en": "Multi-agent system", "price_en": "HUF 6–15M", "lead_en": "7–12 weeks", "price": "6–15 millió Ft", "price_min": 6_000_000,
               "price_max": 15_000_000, "lead": "7–12 hét", "demo": None, "kind": "timeline",
-              "does": "Több együttműködő agent egy összetett, több lépéses folyamat végigviteléhez."},
+              "does": "Több együttműködő agent egy összetett, több lépéses folyamat végigviteléhez.", "does_en": "Several cooperating agents that carry a complex, multi-step process end to end."},
     "phone": {"name": "Telefonos AI-recepciós", "name_en": "AI phone receptionist", "price_en": "on quote (with a website from HUF 900k)", "lead_en": "on quote", "price": "ajánlat alapján (weboldallal együtt 900 ezer Ft-tól)",
               "price_min": 900_000, "price_max": None, "lead": "ajánlat alapján", "demo": "tel:+18024249852",
               "demo_label": "+1 802 424 9852", "kind": "call",
-              "does": "Felveszi a telefont, válaszol a kérdésekre, időpontot foglal, üzenetet rögzít, leiratot "
+              "does": "Felveszi a telefont, válaszol a kérdésekre, időpontot foglal, üzenetet rögzít, leiratot ", "does_en": "Answers the phone, responds to questions, books appointments, records messages and makes transcripts."
                       "készít."},
     "custom": {"name": "Egyedi agent", "name_en": "Custom agent", "price_en": "on quote, after an assessment", "lead_en": "after an assessment", "price": "ajánlat alapján, felmérés után", "price_min": None,
                "price_max": None, "lead": "felmérés után", "demo": None, "kind": "timeline",
-               "does": "A cég egy speciális folyamatára szabott agent, ha a fentiek egyike sem illik jól."},
+               "does": "A cég egy speciális folyamatára szabott agent, ha a fentiek egyike sem illik jól.", "does_en": "An agent tailored to one specific process of the company when none of the above fits well."},
 }
 
 
@@ -698,7 +703,10 @@ def _str(v, n: int = 400) -> str:
 
 
 def _catalog_text() -> str:
-    return "\n".join(f'{k}: {a["name"]}: {a["does"]}' for k, a in CATALOG.items())
+    # Angolul, minden nyelvre: a magyar leírás a nem magyar oldalakba magyar
+    # szavakat csempészett ("stelt de sürgősséget vast"). Az oldal nyelvét a
+    # modell írja; a magyar oldalon a név úgyis a magyar katalógusból jön.
+    return "\n".join(f'{k}: {a["name_en"]}: {a["does_en"]}' for k, a in CATALOG.items())
 
 
 ANALYSIS_SYSTEM = f"""You are a senior AI-automation consultant at AXIMBRA, an AI agency. You analyse a company's PUBLIC website
@@ -928,6 +936,96 @@ def _check_analysis(d: dict) -> dict:
     }
 
 
+# ---- nyelvőr: egy oldal egyetlen nyelven -------------------------------------
+_HU_FUNC = re.compile(r"\b(az|és|hogy|vagy|egy|már|csak|kell|minden|szerint|amely|amelyek|ezt|azt|nem|"
+                      r"ügyfél\w*|ajánlat\w*|érdeklődő\w*)\b", re.I)
+_EN_FUNC = re.compile(r"\b(the|and|your|you|our|we|with|thank|please|for|this|that|will)\b", re.I)
+_NO_LANG_KEYS = {"quote", "page_url", "url", "company_name", "support_evidence", "id", "level", "kind", "language"}
+
+
+def _strings(o, key=""):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k not in _NO_LANG_KEYS:
+                yield from _strings(v, k)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _strings(v, key)
+    elif isinstance(o, str):
+        yield key, o
+
+
+# Az oldal nyelvének saját ékezetes betűi. A magyar ékezetek közül ami ezen
+# kívül esik, az idegen: egy holland szövegben az "á", "í", "ő" magyar szóra utal.
+_NATIVE = {
+    "en": "", "nl": "éëïèöü", "fr": "éèêàâçëïîôûùüÿœ", "de": "äöüß", "sv": "åäöé", "fi": "äöå",
+    "pt": "áâãàçéêíóôõúü", "ro": "ăâîșțşţ", "sk": "áäčďéíĺľňóôŕšťúýž", "sl": "čšžćđ", "hr": "čćđšž",
+    "cs": "áčďéěíňóřšťúůýž", "pl": "ąćęłńóśźż", "it": "àèéìòù", "es": "áéíóúñü",
+}
+_HU_LETTERS = "áéíóöőúüű"
+
+
+def looks_hungarian(text: str, lang: str = "") -> bool:
+    if not text:
+        return False
+    if re.search(r"[őűŐŰ]", text):
+        return True
+    low = text.lower()
+    if any(c["name"].lower() in low for c in CATALOG.values() if c.get("name")):
+        return True
+    if len(_HU_FUNC.findall(text)) >= 2:
+        return True
+    native = _NATIVE.get((lang or "")[:2].lower())
+    if native is not None:
+        foreign = set(_HU_LETTERS) - set(native)
+        if sum(1 for ch in low if ch in foreign) >= 2:
+            return True
+    return False
+
+
+def looks_english(text: str) -> bool:
+    return bool(text) and not re.search(r"[áéíóöőúüű]", text, re.I) and len(_EN_FUNC.findall(text)) >= 3
+
+
+def language_problems(data: dict, lang: str, company: str = "") -> list[str]:
+    """A modell kimenetének szövegei közül azok, amelyek nem az oldal nyelvén vannak.
+    A cég nevét (és szavait) kivesszük: egy "Bygg-Göta Göteborg AB" vagy
+    "Assurances Fédérales" név ékezete nem jelent magyar szöveget."""
+    code = (lang or "")[:2].lower()
+    if not code:
+        return []
+    names = sorted({company, *re.findall(r"[^\W\d_][\w'’.-]{2,}", company or "")} - {""}, key=len, reverse=True)
+
+    def strip_names(t: str) -> str:
+        for n in names:
+            t = t.replace(n, " ")
+        return t
+    texts = [strip_names(t) for _, t in _strings(data)]
+    if code == "hu":
+        return [t[:80] for t in texts if looks_english(t)]
+    bad = [t[:80] for t in texts if looks_hungarian(t, code)]
+    # Rövid magyar mondatokban kevés a kötőszó: az egész válaszra összesítve is nézzük.
+    if not bad:
+        hits = [t for t in texts if _HU_FUNC.search(t)]
+        if sum(len(_HU_FUNC.findall(t)) for t in texts) >= 3:
+            bad = [t[:80] for t in hits]
+    return bad
+
+
+def _lang_checked(check, lang_of, company_of=lambda o: ""):
+    """A check-függvényt kiegészíti: ha a szöveg más nyelvű, ValueError, és a
+    modell javítja (_ask_json egyszer visszaküldi a hibát)."""
+    def run(d: dict) -> dict:
+        out = check(d)
+        lang = lang_of(out)
+        bad = language_problems(out, lang, company_of(out) or "")
+        if bad:
+            raise ValueError(f"every text value must be written in '{lang}' only; these are in another language: "
+                             f"{bad[:3]}")
+        return out
+    return run
+
+
 _LEVELS = ("high", "medium", "low")
 
 
@@ -1145,7 +1243,8 @@ def _analyze(pages, ask, extract_json, lang, company, decision) -> dict:
     if decision:
         user += (f"\n\nTHE AGENT CHOICE IS ALREADY DECIDED: main agent id {decision['main']}, secondary agent ids "
                  f"{decision.get('extras', [])}. Use exactly these ids and write the reasons/what_it_does for them.")
-    a = _ask_json(ask, extract_json, ANALYSIS_SYSTEM, user, _check_analysis)
+    a = _ask_json(ask, extract_json, ANALYSIS_SYSTEM, user, _lang_checked(_check_analysis, lambda o: lang or o.get("language") or "",
+                                lambda o: company or o.get("company_name") or ""))
     if a is None:
         raise ModelError("A modell nem adott használható elemzést, próbáld újra.")
     if decision:
@@ -1157,7 +1256,9 @@ def _analyze(pages, ask, extract_json, lang, company, decision) -> dict:
     elif a["main"] == "support" and not evidence_on_pages(a["support_evidence"], pages):
         retry = _ask_json(ask, extract_json, ANALYSIS_SYSTEM, user + (
             "\n\nIMPORTANT: no FAQ/support/customer-service evidence could be verified on this site, so \"support\" "
-            "must NOT be the main agent. Choose the agent that fits their actual repetitive work."), _check_analysis)
+            "must NOT be the main agent. Choose the agent that fits their actual repetitive work."),
+            _lang_checked(_check_analysis, lambda o: lang or o.get("language") or "",
+                                lambda o: company or o.get("company_name") or ""))
         if retry and retry["main"] != "support":
             a = retry
         else:
@@ -1190,12 +1291,14 @@ def _content(a: dict, lang: str, ask, extract_json) -> dict | None:
     quote = a["observation"]["quote"] if a["observation"] else None
     a_name, a_price, a_lead = ((agent["name"], agent["price"], agent["lead"]) if is_hu
                                else (agent["name_en"], agent["price_en"], agent["lead_en"]))
-    user = (f"Output language: {lang}\nCompany: {a['company_name']}\nAgent: {a_name} — {agent['does']}\n"
+    a_does = agent["does"] if is_hu else agent["does_en"]
+    user = (f"Output language: {lang}\nCompany: {a['company_name']}\nAgent: {a_name} — {a_does}\n"
             f"Price: {a_price}; lead time: {a_lead}\nAnalysis: {facts}\n"
             f"Website quote to judge: {json.dumps(quote, ensure_ascii=False)}\n"
             + (f"UI_SOURCE (translate values): {json.dumps(EN_UI, ensure_ascii=False)}\n" if need_ui else "")
             + f"JSON schema:\n{_content_schema(kind, need_ui, names)}")
-    return _ask_json(ask, extract_json, CONTENT_SYSTEM, user, _check_content)
+    return _ask_json(ask, extract_json, CONTENT_SYSTEM, user, _lang_checked(_check_content, lambda o: lang,
+                                                                         lambda o: a.get("company_name") or ""))
 
 
 def _strip_label(s: str) -> str:
@@ -1258,7 +1361,7 @@ def build_page(url: str, *, ask, extract_json, lang: str | None = None, company:
             "lead_text": agent["lead"] if is_hu else _strip_label(c["lead_text"]) or agent["lead_en"],
             "price_min": agent["price_min"], "price_max": agent["price_max"], "monthly_fee": monthly_fee(a["main"]),
             "reason": a["reason"],
-            "what_it_does": a["what_it_does"] or c["agent_pitch"] or agent["does"],
+            "what_it_does": a["what_it_does"] or c["agent_pitch"] or agent["does" if is_hu else "does_en"],
             "steps": c["agent_steps"], "custom_idea": a["custom_idea"] or None,
         },
         "secondary": [{"id": s["id"], "name": names.get(s["id"]) or CATALOG[s["id"]]["name" if is_hu else "name_en"],
