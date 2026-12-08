@@ -108,17 +108,113 @@ def ensure_ui(lang: str, ask, extract_json) -> dict | None:
                    "keep {company} and numbers unchanged, natural business register. Answer ONLY with JSON.",
                    json.dumps(source, ensure_ascii=False), check)
     if ui:
-        with _ui_lock:
-            data = _ui_cache()
-            data[code] = ui
-            tmp = _ui_cache_path() + ".tmp"
-            try:
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(data, f, ensure_ascii=False)
-                os.replace(tmp, _ui_cache_path())
-            except OSError as e:
-                logger.warning("ui translation cache not saved: %s", e)
+        _cache_put(code, ui)
     return ui
+
+
+def _cache_put(key: str, value: dict) -> None:
+    with _ui_lock:
+        data = _ui_cache()
+        data[key] = value
+        tmp = _ui_cache_path() + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, _ui_cache_path())
+        except OSError as e:
+            logger.warning("ui translation cache not saved: %s", e)
+
+
+# Az agentek neve, ára, határideje és a lábléc linkjei nyelvenként, egyszer
+# fordítva (angolból). Korábban ezt a modell oldalanként fordította, és gyakran
+# a magyar alakot hagyta benne: a szlovén oldalon "Ügyfélszolgálati agent",
+# "1,5–4 millió Ft", "4–7 hét" állt. Most a forrás mindig az angol katalógus.
+EXTRA_EN = {"privacy": "Privacy policy", "imprint": "Legal notice"}
+
+
+def _extra_source() -> dict:
+    src = dict(EXTRA_EN)
+    for k, c in CATALOG.items():
+        src[f"name.{k}"] = c["name_en"]
+        src[f"price.{k}"] = c["price_en"]
+        src[f"lead.{k}"] = c["lead_en"]
+    return src
+
+
+def cached_extra(lang: str) -> dict | None:
+    return _ui_cache().get((lang or "")[:2].lower() + "+x")
+
+
+_HU_RE = re.compile(r"[őűŐŰ]|\bmillió\b|\bezer\b|\bhét\b|\bhetek?\b|felmérés|ajánlat alapján|\bFt\b", re.I)
+
+
+def ensure_extra(lang: str, ask, extract_json) -> dict | None:
+    """Az agent-katalógus (név, ár, határidő) és a lábléc fordítása egy nyelvre."""
+    code = (lang or "")[:2].lower()
+    if not code or code in ("hu", "en"):
+        return None
+    have = cached_extra(code)
+    if have:
+        return have
+    source = _extra_source()
+
+    def check(d: dict) -> dict:
+        out = {k: _str(d.get(k), 200) for k in source if isinstance(d.get(k), str) and d.get(k).strip()}
+        if len(out) < len(source):
+            raise ValueError(f"only {len(out)} of {len(source)} keys translated")
+        bad = [k for k, v in out.items() if _HU_RE.search(v)]
+        if bad:
+            raise ValueError(f"hungarian words left in: {bad[:3]}")
+        return out
+    tr = _ask_json(ask, extract_json,
+                   f"Translate the VALUES of this JSON into the language with ISO code '{code}'. Keep the keys, keep "
+                   "numbers and the currency code HUF unchanged, natural business register. These are product names, "
+                   "prices and delivery times of AI agents. Answer ONLY with JSON.",
+                   json.dumps(source, ensure_ascii=False), check)
+    if tr:
+        _cache_put(code + "+x", tr)
+    return tr
+
+
+def _is_hu_text(v) -> bool:
+    if not isinstance(v, str):
+        return False
+    hu = {x for c in CATALOG.values() for x in (c["name"], c["price"], c["lead"]) if x}
+    return v.strip() in hu or bool(_HU_RE.search(v))
+
+
+def localize_page(data: dict, extra: dict | None) -> dict:
+    """Nem magyar oldalon az agent neve, ára, határideje soha ne maradjon
+    magyarul: a nyelv katalógus-fordítása, ha nincs, az angol alak kerül a helyére.
+    A modell saját (nem magyar) fordítását meghagyjuk. A lábléc linkjeinek
+    felirata is ide kerül (ui.privacy, ui.imprint)."""
+    code = (data.get("lang") or "")[:2].lower()
+    ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
+    if code == "hu":
+        data["ui"] = {**ui, "privacy": ui.get("privacy") or "Adatkezelés", "imprint": ui.get("imprint") or "Impresszum"}
+        return data
+    tr = extra or {}
+
+    def fix(kind: str, aid: str, cur):
+        if aid not in CATALOG:
+            return cur
+        want = tr.get(f"{kind}.{aid}") or CATALOG[aid][f"{kind}_en"]
+        return want if (not cur or _is_hu_text(cur)) else cur
+    agent = data.get("agent")
+    if isinstance(agent, dict):
+        aid = agent.get("id") or ""
+        agent["name"] = fix("name", aid, agent.get("name"))
+        agent["price_text"] = fix("price", aid, agent.get("price_text"))
+        agent["lead_text"] = fix("lead", aid, agent.get("lead_text"))
+    for sec in data.get("secondary") or []:
+        if isinstance(sec, dict):
+            sec["name"] = fix("name", sec.get("id") or "", sec.get("name"))
+    def label(key: str) -> str:
+        cur = ui.get(key)
+        own = cur if isinstance(cur, str) and cur.strip() and not _is_hu_text(cur) and cur != EXTRA_EN[key] else None
+        return tr.get(key) or own or EXTRA_EN[key]
+    data["ui"] = {**ui, "privacy": label("privacy"), "imprint": label("imprint")}
+    return data
 
 # Egyszerre ennyi oldal készülhet: két modellhívás + hat letöltés oldalanként,
 # az ingyenes Gemini-keret percenkénti korlátja ennél többet nem bír.
@@ -696,6 +792,8 @@ HU_UI = {
     "level_high": "Magas",
     "level_medium": "Közepes",
     "level_low": "Alacsony",
+    "privacy": "Adatkezelés",
+    "imprint": "Impresszum",
 }
 
 EN_UI = {
@@ -719,6 +817,8 @@ EN_UI = {
     "label_replay": "Replay", "label_approve": "Approve", "label_approved": "Approved",
     "label_select": "Pick an item to see the details", "label_brief": "Brief", "level_high": "High",
     "level_medium": "Medium", "level_low": "Low",
+    "privacy": "Privacy policy",
+    "imprint": "Legal notice",
 }
 
 KIND_SPEC = {
@@ -1081,15 +1181,17 @@ def _content(a: dict, lang: str, ask, extract_json) -> dict | None:
     kind = agent["kind"]
     is_hu, is_en = lang.startswith("hu"), lang.startswith("en")
     need_ui = not (is_hu or is_en)
-    names = {} if is_hu else {k: CATALOG[k]["name"] for k in [a["main"], *[s["id"] for s in a["secondary"]]]}
+    names = {} if is_hu else {k: CATALOG[k]["name_en"] for k in [a["main"], *[s["id"] for s in a["secondary"]]]}
     facts = ("NO website could be read: write a general page for this company name only, assume nothing about "
              "their activity, keep sample data neutral.") if a["generic"] else json.dumps({
         "what_they_do": a["what_they_do"], "audience": a["audience"], "repetitive_work": a["repetitive_work"],
         "agent_reason": a["reason"], "agent_what_it_does": a["what_it_does"],
         "custom_agent_idea": a["custom_idea"]}, ensure_ascii=False)
     quote = a["observation"]["quote"] if a["observation"] else None
-    user = (f"Output language: {lang}\nCompany: {a['company_name']}\nAgent: {agent['name']} — {agent['does']}\n"
-            f"Price: {agent['price']}; lead time: {agent['lead']}\nAnalysis: {facts}\n"
+    a_name, a_price, a_lead = ((agent["name"], agent["price"], agent["lead"]) if is_hu
+                               else (agent["name_en"], agent["price_en"], agent["lead_en"]))
+    user = (f"Output language: {lang}\nCompany: {a['company_name']}\nAgent: {a_name} — {agent['does']}\n"
+            f"Price: {a_price}; lead time: {a_lead}\nAnalysis: {facts}\n"
             f"Website quote to judge: {json.dumps(quote, ensure_ascii=False)}\n"
             + (f"UI_SOURCE (translate values): {json.dumps(EN_UI, ensure_ascii=False)}\n" if need_ui else "")
             + f"JSON schema:\n{_content_schema(kind, need_ui, names)}")
@@ -1145,7 +1247,7 @@ def build_page(url: str, *, ask, extract_json, lang: str | None = None, company:
         obs = None
     agent = CATALOG[a["main"]]
     names = c["agent_names"]
-    return {
+    page = {
         "url": url, "domain": dom, "company": company_name, "lang": out_lang, "generic": a["generic"],
         "title": title, "footer": footer, "ui": ui, "hero_subtitle": c["hero_subtitle"],
         "observation": obs,
@@ -1165,6 +1267,13 @@ def build_page(url: str, *, ask, extract_json, lang: str | None = None, company:
         "roi": c["roi"],
         "contact_email": contact_email(),
     }
+    extra = None
+    if not (is_hu or out_lang.startswith("en")):
+        try:
+            extra = ensure_extra(out_lang, ask, extract_json)
+        except Exception as e:  # noqa: BLE001 — fordítás nélkül az angol alak kerül be
+            logger.warning("catalog translation %s: %s", out_lang, type(e).__name__)
+    return localize_page(page, extra)
 
 
 def generate(url: str, **kw) -> dict:
@@ -1193,6 +1302,7 @@ def public_view(row: dict) -> dict:
         for key, tpl in (("title", "title_tpl"), ("footer", "footer_tpl"), ("footer", "footer_generic_tpl")):
             if company and data.get(key) == TEMPLATES_EN[tpl].replace("{company}", company):
                 data[key] = _fill(tr.get(tpl), company) or data[key]
+    data = localize_page(data, cached_extra(lang) if lang not in ("hu", "en") else None)
     return {"slug": row["slug"], "created_at": row["created_at"], "expires_at": row["expires_at"], **data}
 
 

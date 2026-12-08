@@ -717,3 +717,58 @@ def test_bad_ui_translation_is_not_cached(tmp_path, monkeypatch):
     monkeypatch.setenv("SALES_DB_PATH", str(tmp_path / "x.db"))
     assert demopage.ensure_ui("ro", lambda p: '{"cta": "Scrieți-ne"}', json.loads) is None
     assert demopage.cached_ui("ro") is None
+
+
+# ---- nem magyar oldalon nem maradhat magyar agent-név, ár, határidő ----------
+
+def test_localize_page_replaces_hungarian_catalog_text_on_foreign_pages():
+    import demopage
+    page = {"lang": "sl", "ui": {}, "agent": {"id": "support", "name": "Ügyfélszolgálati agent",
+            "price_text": "1,5–4 millió Ft", "lead_text": "4–7 hét"},
+            "secondary": [{"id": "lead", "name": "Érdeklődő-minősítő"}, {"id": "email", "name": "E-mail rendező"}]}
+    extra = {"name.support": "Agent za podporo strankam", "price.support": "1,5–4 mio HUF",
+             "lead.support": "4–7 tednov", "name.lead": "Kvalifikator povpraševanj", "privacy": "Varstvo podatkov",
+             "imprint": "Pravno obvestilo"}
+    out = demopage.localize_page(page, extra)
+    assert out["agent"]["name"] == "Agent za podporo strankam"
+    assert out["agent"]["price_text"] == "1,5–4 mio HUF" and out["agent"]["lead_text"] == "4–7 tednov"
+    assert out["secondary"][0]["name"] == "Kvalifikator povpraševanj"
+    assert out["secondary"][1]["name"] == "Email triage agent"      # nincs fordítás: angol, nem magyar
+    assert out["ui"]["privacy"] == "Varstvo podatkov" and out["ui"]["imprint"] == "Pravno obvestilo"
+
+
+def test_localize_page_keeps_good_translation_and_hungarian_pages():
+    import demopage
+    page = {"lang": "sk", "ui": {}, "agent": {"id": "email", "name": "Agent na triedenie e-mailov",
+            "price_text": "150–400 tis. HUF", "lead_text": "2–3 týždne"}, "secondary": []}
+    out = demopage.localize_page(page, None)
+    assert out["agent"]["name"] == "Agent na triedenie e-mailov" and out["agent"]["lead_text"] == "2–3 týždne"
+    assert out["ui"]["privacy"] == "Privacy policy"
+    hu = demopage.localize_page({"lang": "hu", "ui": {}, "agent": {"id": "email", "name": "E-mail rendező",
+                                 "price_text": "150–400 ezer Ft", "lead_text": "2–3 hét"}, "secondary": []}, None)
+    assert hu["agent"]["name"] == "E-mail rendező" and hu["ui"]["privacy"] == "Adatkezelés"
+
+
+def test_english_catalog_has_no_hungarian_and_hungarian_is_detected():
+    import demopage
+    for c in demopage.CATALOG.values():
+        for f in ("name_en", "price_en", "lead_en"):
+            assert not demopage._is_hu_text(c[f]), c[f]
+        for f in ("name", "price", "lead"):
+            assert demopage._is_hu_text(c[f]), c[f]
+
+
+def test_ensure_extra_rejects_translation_with_hungarian_left_in(tmp_path, monkeypatch):
+    import demopage
+    monkeypatch.setenv("SALES_DB_PATH", str(tmp_path / "sales.db"))
+    src = demopage._extra_source()
+    bad = {k: v for k, v in src.items()}
+    bad["lead.support"] = "4–7 hét"
+    calls = []
+
+    def ask(*a, **k):
+        calls.append(1)
+        return json.dumps(bad if len(calls) == 1 else {k: v + " (sl)" for k, v in src.items()})
+    out = demopage.ensure_extra("sl", ask, json.loads)
+    assert out and out["lead.support"].endswith("(sl)") and len(calls) == 2
+    assert demopage.cached_extra("sl") == out

@@ -484,7 +484,9 @@ def demo_translate_ui():
     done, failed = [], []
     for lang in langs:
         try:
-            (done if demopage.ensure_ui(lang, llm._ask, llm.extract_json) else failed).append(lang)
+            ok_ui = demopage.ensure_ui(lang, llm._ask, llm.extract_json)
+            ok_x = demopage.ensure_extra(lang, llm._ask, llm.extract_json)
+            (done if ok_ui and ok_x else failed).append(lang)
         except Exception as e:  # noqa: BLE001 — egy nyelv hibája ne állítsa meg a többit
             logger.warning("ui translation %s: %s", lang, type(e).__name__)
             failed.append(lang)
