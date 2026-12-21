@@ -414,6 +414,13 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
             raise HTTPException(404, "a sniper ki van kapcsolva (SNIPER=off)")
         return {"closed": eng.sniper.close_all("kézi zárás a felületről")}
 
+    @app.post("/api/sniper/reset")
+    async def sniper_reset(req: Request):
+        eng: Engine = need(req, True)
+        if eng.sniper is None:
+            raise HTTPException(404, "a sniper ki van kapcsolva (SNIPER=off)")
+        return await eng.sniper.reset("felület")
+
     @app.post("/api/kill/reset")
     async def kill_reset(req: Request):
         eng: Engine = need(req, True)

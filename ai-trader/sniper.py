@@ -13,6 +13,7 @@ Szándékosan külön számla: a memecoin-piac a legkockázatosabb szegmens, és
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -71,13 +72,13 @@ class Cfg:
     max_new_per_day: int = 12
     chains: tuple = ("solana", "base", "ethereum", "bsc")
     # ÚJ PÁR szűrő
-    min_liq: float = 10000.0
+    min_liq: float = 30000.0        # 10k-s poolokban perceken belül átugrotta a stopot (3/3 vesztes)
     min_liq_eth: float = 40000.0    # Ethereumon a gáz miatt csak nagyobb poolokban van értelme
     max_liq: float = 5_000_000.0
     min_fdv: float = 30000.0
     max_fdv: float = 30_000_000.0
     max_fdv_liq: float = 25.0       # ennél vékonyabb likviditás a piaci értékhez képest: könnyen kidobható
-    min_age_min: float = 10.0
+    min_age_min: float = 30.0       # a leggyorsabb kihúzások az első fél órában jönnek
     max_age_h: float = 72.0
     min_buys_h1: int = 30
     min_sells_h1: int = 10
@@ -307,6 +308,7 @@ class Sniper:
         self.last_error = ""
         self._backoff: dict[str, float] = {}
         self._gecko_i = 0
+        self._lock = asyncio.Lock()   # lépés és törlés nem futhat egyszerre
 
     # ----------------------------------------------------------------------- állapot
     @property
@@ -492,6 +494,28 @@ class Sniper:
                           json.dumps({"liq": (p.get("liquidity") or {}).get("usd"), "fdv": p.get("fdv"), "url": p.get("url")})))
 
     async def step(self) -> None:
+        async with self._lock:
+            await self._step()
+
+    async def reset(self, who: str) -> dict:
+        """Minden snipe, tranzakció és látott-lista törlése, a számla újra a kezdőösszeg."""
+        async with self._lock:
+            with self.store.transaction():
+                n = self.store._one("SELECT COUNT(*) n FROM snipes")["n"]
+                for t in ("snipes", "snipe_tx", "snipe_seen"):
+                    self.store._exec(f"DELETE FROM {t}")
+                self.store.set("sniper_cash", self.c.start_usd)
+                self.store.set("sniper_start", self.c.start_usd)
+                self.store.set("sniper_since", time.time())
+                self.store.set("sniper_stopped", "")
+            self.last_error = ""
+            self._backoff.clear()
+        msg = f"Sniper nullázva ({who}): {n} snipe törölve, új számla ${self.c.start_usd:,.0f}"
+        self.store.event("info", "sniper", msg)
+        log.info(msg)
+        return {"deleted": n, "cash": self.c.start_usd}
+
+    async def _step(self) -> None:
         self.last_step = time.time()
         await self.manage()
         if not self.enabled:

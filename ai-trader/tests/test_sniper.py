@@ -183,3 +183,15 @@ def test_pool_switches_provider_on_rate_limit_and_picks_model():
 def test_pool_without_keys_is_pollinations_only():
     pool = build_pool({}, client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: _answer("ok"))))
     assert pool.names == ["pollinations"] and pool.provider == "freepool"
+
+
+def test_reset_wipes_history_and_restores_wallet():
+    store = Store(":memory:")
+    sn = Sniper(store, Cfg(), client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[]))))
+    store.set("sniper_cash", 400.0)
+    store.set("sniper_stopped", "leállt")
+    out = asyncio.run(sn.reset("teszt"))
+    assert out["cash"] == 1000.0
+    assert sn.cash == 1000.0 and sn.enabled and sn.stats()["closed"] == 0
+    assert screen_pair(pair(liq=20000), time.time(), Cfg())[0] is False    # új alsó határ: 30k
+    assert "friss" in screen_pair(pair(age_min=20), time.time(), Cfg())[1]  # új minimum kor: 30 perc
