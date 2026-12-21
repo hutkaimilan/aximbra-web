@@ -137,7 +137,9 @@ def screen_pair(p: dict, now: float, c: Cfg) -> tuple[bool, str]:
     if fdv / liq > c.max_fdv_liq:
         return False, f"vékony likviditás a piaci értékhez képest ({fdv / liq:.0f}×)"
     created = _f(p.get("pairCreatedAt")) / 1000
-    age_min = (now - created) / 60 if created else 1e9
+    if not created:
+        return False, "ismeretlen a pár kora"
+    age_min = (now - created) / 60
     if age_min < c.min_age_min:
         return False, f"túl friss ({age_min:.0f} perc): még nincs ellenőrizhető adat"
     if age_min > c.max_age_h * 60:
