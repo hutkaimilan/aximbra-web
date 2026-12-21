@@ -61,6 +61,35 @@ def trump_market(text: str, hits: list[str]) -> bool:
     return bool(hits) or any(w in t for w in TRUMP_MARKET_WORDS + MACRO_WORDS + SHOCK_WORDS)
 
 
+RADAR_PREFIX = "Radar"  # piacmozgató személyek, katasztrófák: kulcsszavas azonnali értékelés, 2 percenként
+RADAR_SECONDS = 120.0
+DISASTER_WORDS = ["red alert", "orange alert", "red earthquake", "orange earthquake", "red tropical", "orange tropical",
+                  "red flood", "orange flood", "tsunami", "red volcano", "orange volcano", "red drought", "nuclear",
+                  "pandemic", "outbreak", "blackout", "refinery fire", "pipeline explosion", "port closure"]
+MAG_RE = re.compile(r"\b(?:M|magnitude)\s?(\d(?:\.\d)?)", re.I)
+RADAR_MOVER_WORDS = TRUMP_MARKET_WORDS + ["coin", "token", "memecoin", "meme coin", "dogecoin", "bitcoin", "ethereum",
+                                          "solana", "shares", "stake", "buy", "sell", "invest", "ipo", "earnings",
+                                          "guidance", "launch", "acquisition", "merger", "lawsuit", "ceasefire",
+                                          "missile", "sanctions", "rate", "hike", "cut", "yen", "euro", "gold"]
+
+
+def radar_label(source: str) -> str:
+    return source.split("–", 1)[-1].strip() if "–" in source else source
+
+
+def radar_assess(source: str, text: str, hits: list[str]) -> tuple[bool, float, str]:
+    """(piaci-e, hatás, indok). Katasztrófánál a súlyosság dönt, személyeknél a piaci szavak."""
+    t = f" {text.lower()} "
+    if "földreng" in source or "katasztróf" in source:
+        m = MAG_RE.search(text)
+        mag = float(m.group(1)) if m else 0.0
+        if mag >= 7.0 or any(w in t for w in DISASTER_WORDS):
+            return True, 0.8 if mag >= 7.5 or "red" in t else 0.6, f"katasztrófa ({'M' + str(mag) if mag else 'riasztás'})"
+        return False, 0.1, "kisebb esemény, nincs várható piaci hatás"
+    market = bool(hits) or any(w in t for w in RADAR_MOVER_WORDS + MACRO_WORDS + SHOCK_WORDS)
+    return market, (0.7 if market else 0.2), ("piaci vonatkozású" if market else "nincs közvetlen piaci vonatkozás")
+
+
 POS_WORDS = ["surge", "rally", "approve", "record", "gain", "jump", "soar", "inflow", "upgrade", "rise", "beat",
              "boost", "bull", "adopt", "partnership", "cut rates", "rate cut"]
 NEG_WORDS = ["plunge", "crash", "hack", "ban", "lawsuit", "fall", "drop", "slump", "outflow", "war", "sanction",
@@ -184,6 +213,7 @@ class NewsWatcher:
     min_prefilter: float = 0.3
     slow_seconds: float = 180.0  # a nem-Trump források ennyi időnként frissülnek; a Trump-források minden körben
     _kw: dict = field(default_factory=dict)
+    _gsem: asyncio.Semaphore | None = None
 
     def __post_init__(self):
         self._kw = self.keywords_fn() if callable(self.keywords_fn) else dict(self.keywords_fn or {})
@@ -227,9 +257,20 @@ class NewsWatcher:
         now = time.time()
         if now < h.next_try:
             return 0
-        if not name.startswith(TRUMP_PREFIX) and now - h.last_try < self.slow_seconds - 5:
+        every = 0.0 if name.startswith(TRUMP_PREFIX) else RADAR_SECONDS if name.startswith(RADAR_PREFIX) else self.slow_seconds
+        if every and now - h.last_try < every - 5:
             return 0
         h.last_try = now
+        if "news.google.com" in url:
+            # a Google News egyszerre sok kérést 429-cel dob: sorban, kis szünettel kérjük le
+            if self._gsem is None:
+                self._gsem = asyncio.Semaphore(1)
+            async with self._gsem:
+                await asyncio.sleep(1.2)
+                return await self._download(client, name, url, h, now)
+        return await self._download(client, name, url, h, now)
+
+    async def _download(self, client: httpx.AsyncClient, name: str, url: str, h, now: float) -> int:
         headers = {}
         if h.etag:
             headers["If-None-Match"] = h.etag
@@ -271,6 +312,8 @@ class NewsWatcher:
                 continue
             summary = clean(e.get("summary"))[:600]
             score, _ = prefilter_score(f"{title} {summary}", self._kw)
+            if name.startswith(RADAR_PREFIX):
+                score = max(score, 0.4)
             if is_trump(name, f"{title} {summary}"):
                 score = max(score, 0.5) if name.startswith(TRUMP_PREFIX) or score > 0 else max(score, 0.3)
             if self.store.add_news(news_uid(title), name, title, e.get("link"), summary, published, score):
@@ -298,6 +341,37 @@ class NewsWatcher:
             if urgency == "breaking":
                 urgent.append({**x, "impact": impact, "assets": hits or ["ALL"], "trump": True})
         return urgent
+
+    def radar_fast(self) -> list[dict]:
+        """A radar-források (piacmozgató személyek, katasztrófák) friss híreit azonnal, kulcsszavasan értékeli.
+        Visszaadja a friss, piaci vonatkozásúakat (riasztás + döntési kör)."""
+        now = time.time()
+        urgent = []
+        for x in self.store.untriaged_news(0.0, 300):
+            if not x["source"].startswith(RADAR_PREFIX):
+                continue
+            text = f"{x['title']} {x['summary']}"
+            _, hits = prefilter_score(text, self._kw)
+            market, impact, why = radar_assess(x["source"], text, hits)
+            fresh = now - (x.get("published") or x.get("seen") or now) <= TRUMP_FRESH_S
+            urgency = "breaking" if market and fresh else ("normal" if fresh else "stale")
+            self.store.mark_triaged(x["id"], keyword_sentiment(text), impact, urgency, hits or (["ALL"] if market else []),
+                                    f"Radar ({radar_label(x['source'])}): {why}")
+            if urgency == "breaking":
+                urgent.append({**x, "impact": impact, "assets": hits or ["ALL"], "who": radar_label(x["source"])})
+        urgent.sort(key=lambda r: -r["impact"])
+        return urgent
+
+    def radar_recent(self, hours: float = 24, limit: int = 30) -> list[dict]:
+        out = []
+        for x in self.store.recent_news(time.time() - hours * 3600, limit=400, triaged_only=False):
+            if x["source"].startswith(RADAR_PREFIX) or is_trump(x["source"], f"{x['title']} {x.get('summary') or ''}"):
+                out.append({"who": "Trump" if not x["source"].startswith(RADAR_PREFIX) else radar_label(x["source"]),
+                            "title": x["title"][:300], "url": x.get("url"),
+                            "age_min": int((time.time() - (x["published"] or x["seen"])) / 60),
+                            "impact": x.get("impact"), "sentiment": x.get("sentiment")})
+        out.sort(key=lambda r: r["age_min"])
+        return out[:limit]
 
     def trump_recent(self, hours: float = 24, limit: int = 8) -> list[dict]:
         out = []

@@ -629,6 +629,16 @@ class Engine:
                              {"assets": item.get("assets")})
             self.notify(f"🇺🇸 Trump: {item['title'][:300]}", key=f"trump{item['id']}", min_gap_s=3600, urgent=True)
             self.trigger("news", True, None, f"Trump: {item['title'][:200]}")
+        radar = self.news.radar_fast()
+        for item in radar[:3]:
+            # Radar: piacmozgató személyek (Musk, Powell, Xi, Saylor...) és katasztrófák, a háttérben, csendben;
+            # csak a friss, piaci vonatkozású jelzés jut el riasztásig és döntési körig
+            self.store.event("critical" if item["impact"] >= 0.8 else "warn", "radar",
+                             f"📡 {item['who']}: {item['title'][:300]}", None, {"assets": item.get("assets")})
+            self.notify(f"📡 {item['who']}: {item['title'][:300]}", key=f"radar{item['id']}", min_gap_s=3600,
+                        urgent=item["impact"] >= 0.8)
+        if radar:
+            self.trigger("news", True, None, f"Radar – {radar[0]['who']}: {radar[0]['title'][:200]}")
         urgent = []
         if time.time() - self._last_triage >= (1200 if self.s.frugal else 0):  # takarékos módban 20 percenként
             urgent = await self.news.triage()

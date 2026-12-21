@@ -293,8 +293,11 @@ def exit_signal(pos: dict, price: float, liq: float, now: float, c: Cfg) -> tupl
 # =================================================================================== a sniper
 class Sniper:
     def __init__(self, store, cfg: Cfg | None = None, notify: Callable | None = None,
-                 client: httpx.AsyncClient | None = None):
+                 client: httpx.AsyncClient | None = None, auto_fn: Callable[[], bool] | None = None):
         self.store, self.c = store, cfg or Cfg()
+        # automata módban magától vesz; kézi módban a szűrőn átjutott tokenek ajánlatként várnak a gombnyomásra
+        self.auto_fn = auto_fn or (lambda: True)
+        self.picks: dict[str, dict] = {}
         self.notify = notify or (lambda *a, **k: None)
         self.http = client or httpx.AsyncClient(timeout=15, headers={"User-Agent": "ai-trader-sniper/1.0",
                                                                      "Accept": "application/json"})
@@ -379,7 +382,8 @@ class Sniper:
                           "price": px, "x": px / s["entry_price"], "value": self.mark_value(s),
                           "pnl": self.mark_value(s) + s["proceeds_usd"] - s["cost_usd"],
                           "fdv": (s["entry_fdv"] or 0) * px / s["entry_price"]})
-        return {"enabled": self.enabled, "stopped": self.store.get("sniper_stopped") or "",
+        return {"enabled": self.enabled, "stopped": self.store.get("sniper_stopped") or "", "auto": bool(self.auto_fn()),
+                "picks": self.live_picks(),
                 "last_step": self.last_step, "error": self.last_error, "chains": list(self.c.chains),
                 "stats": self.stats(), "funnel": funnel, "stage_names": STAGE_NAMES,
                 "counts": {"checked": checked, "sniped": buys, "rejected": rejected},
@@ -512,6 +516,7 @@ class Sniper:
                 self.store.set("sniper_stopped", "")
             self.last_error = ""
             self._backoff.clear()
+            self.picks.clear()
         msg = f"Sniper nullázva ({who}): {n} snipe törölve, új számla ${self.c.start_usd:,.0f}"
         self.store.event("info", "sniper", msg)
         log.info(msg)
@@ -568,9 +573,61 @@ class Sniper:
             if day_buys >= self.c.max_new_per_day:
                 self._record(p, "buy", False, f"napi {self.c.max_new_per_day} vételi keret elfogyott")
                 continue
+            if not self.auto_fn():
+                self._add_pick(key, p, f"{why} | {why2}")
+                continue
             if self.buy(p, f"{why} | {why2}"):
                 day_buys += 1
                 held.add(tok)
+
+    PICK_TTL_S = 15 * 60
+
+    def _add_pick(self, key: str, p: dict, why: str) -> None:
+        bt = p.get("baseToken") or {}
+        self.picks[key] = {"key": key, "ts": time.time(), "pair": p, "why": why, "chain": p.get("chainId"),
+                           "symbol": bt.get("symbol") or "?", "name": bt.get("name"), "url": p.get("url"),
+                           "liq": _f((p.get("liquidity") or {}).get("usd")), "fdv": _f(p.get("fdv") or p.get("marketCap"))}
+        self._record(p, "devlp", True, "kézi mód: minden szűrőn átment, a vételi gombra vár")
+        msg = f"🟡 Sniper-ajánlat {bt.get('symbol')} ({CHAINS[p['chainId']]['name']}): kézi módban a te döntésedre vár"
+        self.store.event("warn", "sniper", msg, bt.get("symbol"))
+        self.notify(msg, key=f"snipepick{key}", min_gap_s=3600)
+
+    def live_picks(self) -> list[dict]:
+        now = time.time()
+        for k in [k for k, v in self.picks.items() if now - v["ts"] > self.PICK_TTL_S]:
+            del self.picks[k]
+        return [{k: v for k, v in x.items() if k != "pair"} for x in sorted(self.picks.values(), key=lambda x: -x["ts"])]
+
+    async def buy_pick(self, key: str) -> dict:
+        """Kézi vétel egy ajánlatra: friss árral újra átengedjük a pár-szűrőn, aztán papírvétel."""
+        async with self._lock:
+            pick = self.picks.get(key)
+            if not pick or time.time() - pick["ts"] > self.PICK_TTL_S:
+                self.picks.pop(key, None)
+                raise ValueError("ez az ajánlat már lejárt (15 perc), várd meg a következőt")
+            if len(self.open_snipes()) >= self.c.max_open:
+                raise ValueError(f"már {self.c.max_open} nyitott snipe van")
+            old = pick["pair"]
+            fresh = await self._get(f"{DEX}/latest/dex/pairs/{old['chainId']}/{old['pairAddress']}", "dex")
+            pairs = (fresh.get("pairs") or []) if isinstance(fresh, dict) else []
+            p = pairs[0] if pairs else None
+            if not p:
+                raise ValueError("nem kaptam friss árat a DexScreenertől, próbáld újra pár másodperc múlva")
+            ok, why = screen_pair(p, time.time(), self.c)
+            if not ok:
+                self.picks.pop(key, None)
+                raise ValueError(f"közben megváltozott a piac: {why}")
+            if not self.buy(p, f"kézi vétel | {pick['why']}"):
+                raise ValueError("nincs elég szabad készpénz a sniper-számlán")
+            self.picks.pop(key, None)
+            return {"ok": True, "symbol": pick["symbol"]}
+
+    def sell_one(self, sid: int, reason: str = "kézi eladás") -> bool:
+        s = next((x for x in self.open_snipes() if x["id"] == sid), None)
+        if not s:
+            return False
+        self.sell(s, 1.0, s.get("last_price") or 0, s.get("last_liq") or 0, reason)
+        return True
 
     def buy(self, p: dict, why: str) -> bool:
         chain = p["chainId"]

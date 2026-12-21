@@ -195,3 +195,27 @@ def test_reset_wipes_history_and_restores_wallet():
     assert sn.cash == 1000.0 and sn.enabled and sn.stats()["closed"] == 0
     assert screen_pair(pair(liq=20000), time.time(), Cfg())[0] is False    # új alsó határ: 30k
     assert "friss" in screen_pair(pair(age_min=20), time.time(), Cfg())[1]  # új minimum kor: 30 perc
+
+
+def test_manual_mode_makes_pick_instead_of_buying():
+    from sniper import Sniper as S
+    sn = S(Store(":memory:"), Cfg(), client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[]))),
+           auto_fn=lambda: False)
+    p = pair(liq=60000)
+    p["chainId"] = "base"
+    sn._add_pick("base:" + TOKEN, p, "teszt")
+    assert sn.live_picks()[0]["symbol"] == "TEST" and "pair" not in sn.live_picks()[0]
+    assert sn.state()["auto"] is False and sn.state()["picks"]
+    assert sn.stats()["open"] == 0          # kézi módban nem vett magától
+    sn.picks["base:" + TOKEN]["ts"] -= 3600  # lejárt ajánlat eltűnik
+    assert sn.live_picks() == []
+
+
+def test_radar_assess_people_and_disasters():
+    from news import radar_assess
+    assert radar_assess("Radar – Elon Musk", "Elon Musk says Dogecoin will go to the moon", [])[0]
+    assert not radar_assess("Radar – Elon Musk", "Elon Musk attends a family dinner", [])[0]
+    ok, imp, _ = radar_assess("Radar – földrengések (USGS)", "M 7.6 - 30 km E of Tokyo, Japan", [])
+    assert ok and imp >= 0.8
+    assert not radar_assess("Radar – katasztrófák (GDACS)", "Green earthquake (Magnitude 5.8M, Depth:10km) in Fiji", [])[0]
+    assert radar_assess("Radar – katasztrófák (GDACS)", "Red tropical cyclone alert for Philippines", [])[0]

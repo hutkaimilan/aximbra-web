@@ -77,7 +77,8 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
     if s.sniper:
         from sniper import Cfg, Sniper
         engine.sniper = Sniper(store, Cfg(start_usd=s.sniper_start_usd, size_usd=s.sniper_size_usd,
-                                          max_open=s.sniper_max_open, chains=s.sniper_chains), engine.notify)
+                                          max_open=s.sniper_max_open, chains=s.sniper_chains), engine.notify,
+                               auto_fn=lambda: engine.mode == "auto")
     chat_llm = None
     if s.chat_ai:
         # ingyenes AI-készlet: a beállított kulcsos szolgáltatók (Groq, Cerebras, Mistral, OpenRouter, GitHub) és a
@@ -169,6 +170,10 @@ class OrderIn(BaseModel):
 
 class CloseIn(BaseModel):
     fraction: float = Field(default=1.0, gt=0, le=1)
+
+
+class PickIn(BaseModel):
+    key: str = Field(min_length=3, max_length=120)
 
 
 class ChatIn(BaseModel):
@@ -281,6 +286,10 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
             return HTMLResponse(f"<h1>AI Trader: hibás beállítás</h1><p>{_esc(state['config_error'])}</p>", status_code=500)
         return FileResponse(os.path.join(HERE, "static", "index.html"))
 
+    @app.get("/classic", response_class=HTMLResponse)
+    async def classic():
+        return FileResponse(os.path.join(HERE, "static", "classic.html"))
+
     @app.get("/manifest.json")
     async def manifest():
         return FileResponse(os.path.join(HERE, "static", "manifest.json"), media_type="application/manifest+json")
@@ -364,6 +373,13 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
         items = eng.store.recent_news(time.time() - max(1, min(hours, 168)) * 3600, 200)
         return {"news": items, "search": eng.store.digests("search", 5), "feeds": eng.news.health_report()}
 
+    @app.get("/api/radar")
+    async def radar(req: Request, hours: int = 24):
+        eng: Engine = need(req)
+        feeds = [f for f in eng.news.health_report() if f["source"].startswith(("Radar", "Trump"))]
+        return {"items": eng.news.radar_recent(max(1, min(hours, 72)), 40), "feeds": feeds,
+                "watching": len(feeds)}
+
     @app.get("/api/events")
     async def events(req: Request, after: int = 0):
         eng: Engine = need(req)
@@ -413,6 +429,23 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
         if eng.sniper is None:
             raise HTTPException(404, "a sniper ki van kapcsolva (SNIPER=off)")
         return {"closed": eng.sniper.close_all("kézi zárás a felületről")}
+
+    @app.post("/api/sniper/buy")
+    async def sniper_buy(body: PickIn, req: Request):
+        eng: Engine = need(req, True)
+        if eng.sniper is None:
+            raise HTTPException(404, "a sniper ki van kapcsolva (SNIPER=off)")
+        try:
+            return await eng.sniper.buy_pick(body.key)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.post("/api/sniper/sell/{sid}")
+    async def sniper_sell(sid: int, req: Request):
+        eng: Engine = need(req, True)
+        if eng.sniper is None or not eng.sniper.sell_one(sid, "kézi eladás a felületről"):
+            raise HTTPException(404, "nincs ilyen nyitott snipe")
+        return {"ok": True}
 
     @app.post("/api/sniper/reset")
     async def sniper_reset(req: Request):

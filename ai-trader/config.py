@@ -7,9 +7,15 @@ from __future__ import annotations
 
 import os
 import json
+from urllib.parse import quote_plus
 from dataclasses import dataclass, field, replace
 
 LIVE_CONFIRM_PHRASE = "I_UNDERSTAND_REAL_MONEY"
+
+def _gnews(q: str) -> str:
+    """Google News RSS-keresés az elmúlt egy napra."""
+    return f"https://news.google.com/rss/search?q={quote_plus(q + ' when:1d')}&hl=en-US&gl=US&ceid=US:en"
+
 
 DEFAULT_FEEDS = [
     # Donald Trump: a szavai a legnagyobb piacmozgatók. Az ezzel kezdődő ("Trump") források percenként frissülnek,
@@ -20,6 +26,22 @@ DEFAULT_FEEDS = [
      "+OR+%22executive+order%22)+when:1d&hl=en-US&gl=US&ceid=US:en"),
     ("Trump – Fehér Ház rendeletek", "https://www.whitehouse.gov/presidential-actions/feed/"),
     ("Trump – Fehér Ház hírek", "https://www.whitehouse.gov/news/feed/"),
+    # RADAR: mindenki és minden, ami árfolyamot mozgathat. Kulcsszavasan, azonnal értékelve (nem vár az AI-ra);
+    # piaci vonatkozású friss hírnél riasztás és döntési kör. 2 percenként frissül.
+    ("Radar – Elon Musk", _gnews('"Elon Musk" (Tesla OR Dogecoin OR crypto OR bitcoin OR X OR SpaceX OR xAI OR tweet OR post)')),
+    ("Radar – Fed és jegybankok", _gnews('Powell OR Lagarde OR "Bank of Japan" OR Ueda OR Bessent OR "rate decision" OR FOMC')),
+    ("Radar – világpolitika", _gnews('(Xi Jinping OR Putin OR Zelensky OR Netanyahu OR Khamenei OR "Kim Jong Un" OR Modi) '
+                                     '(sanctions OR war OR missile OR deal OR tariffs OR ceasefire OR oil OR strike)')),
+    ("Radar – milliárdosok és befektetők", _gnews('"Warren Buffett" OR "Michael Saylor" OR "Bill Ackman" OR "Cathie Wood" OR '
+                                                  '"Michael Burry" OR "Jamie Dimon" OR "Larry Fink" OR "Ray Dalio" OR "Peter Thiel"')),
+    ("Radar – tech-vezérek", _gnews('"Jensen Huang" OR "Tim Cook" OR Zuckerberg OR "Sam Altman" OR Nadella OR "Sundar Pichai"')),
+    ("Radar – kripto-szereplők", _gnews('Vitalik OR "Changpeng Zhao" OR "Brian Armstrong" OR "Justin Sun" OR "Paolo Ardoino" OR '
+                                       '"SEC crypto" OR "crypto bill" OR "stablecoin law"')),
+    ("Radar – streamerek és influenszerek", _gnews('(MrBeast OR "Kai Cenat" OR IShowSpeed OR "Adin Ross" OR xQc OR "Logan Paul" '
+                                                  'OR "Andrew Tate" OR "Kim Kardashian" OR Drake) (coin OR token OR crypto OR memecoin)')),
+    ("Radar – memecoin-láz", _gnews('memecoin OR "meme coin" (surge OR soars OR rally OR launch OR rug OR "all-time high")')),
+    ("Radar – katasztrófák (GDACS)", "https://www.gdacs.org/xml/rss.xml"),
+    ("Radar – földrengések (USGS)", "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_week.atom"),
     # A világ legnagyobb hír- és pénzügyi portáljai (RSS). Bármelyik kieshet: a hibát a
     # felület forrásonként mutatja, és a többi forrás tovább dolgozik.
     ("Bloomberg Markets", "https://feeds.bloomberg.com/markets/news.rss"),

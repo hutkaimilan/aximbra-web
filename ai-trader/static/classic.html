@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AI Trader</title>
+<meta name="theme-color" content="#0b0f17">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--panel2:#f0f2f5;--text:#141821;--muted:#5d6675;--line:#e1e5eb;--accent:#3b5bdb;--good:#0f9d58;--bad:#d93025;--warn:#b26a00;--chip:#e8ecf4}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0f17;--panel:#121826;--panel2:#182033;--text:#e8ecf3;--muted:#8d97a8;--line:#232c3f;--accent:#7c93ff;--good:#34c27a;--bad:#ff6b5e;--warn:#f0b44c;--chip:#1e2740}}
+*{box-sizing:border-box}a{color:var(--text);text-decoration:none}a:hover{text-decoration:underline;color:var(--accent)}html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--chip);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button.danger{background:transparent;border-color:var(--bad);color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+input,select,textarea{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px;min-width:0}
+header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:var(--chip)}
+.badge.live{background:var(--bad);color:#fff}.badge.paper{background:var(--accent);color:#fff}
+.kpi{display:flex;gap:16px;flex-wrap:wrap;margin-left:auto;align-items:center}.kpi b{font-variant-numeric:tabular-nums}
+nav{display:flex;gap:4px;padding:8px 16px;overflow-x:auto;border-bottom:1px solid var(--line);background:var(--panel)}
+nav button{border:none;background:transparent;padding:6px 12px;border-radius:8px;white-space:nowrap}nav button.on{background:var(--chip);font-weight:600}
+main{padding:16px;max-width:1200px;margin:0 auto}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin:0 0 10px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sp{flex:1}
+.muted{color:var(--muted)}.good{color:var(--good)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left;font-size:13px}th{color:var(--muted);font-weight:500}
+.scroll{overflow-x:auto}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}.seg button{border:none;border-radius:0;background:transparent}.seg button.on{background:var(--accent);color:#fff}
+.bar{height:6px;background:var(--panel2);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+.item{padding:10px 0;border-bottom:1px solid var(--line)}.item:last-child{border:none}
+.pill{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--chip);margin-right:4px}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--muted)}.dot.ok{background:var(--good)}.dot.bad{background:var(--bad)}
+#chart,#eqchart{width:100%;height:380px}#eqchart{height:200px}
+.chatbox{display:flex;flex-direction:column;height:calc(100vh - 210px);min-height:380px}
+.msgs{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:4px}
+.msg{max-width:85%;padding:9px 12px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word}.msg.user{align-self:flex-end;background:var(--accent);color:#fff}.msg.assistant{align-self:flex-start;background:var(--panel2)}
+.chatin{display:flex;gap:8px;margin-top:10px}.chatin textarea{flex:1;resize:none;height:44px}
+#login{max-width:360px;margin:12vh auto;padding:0 16px}
+.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 16px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9;max-width:90vw}
+.toast.on{opacity:.95}
+.lvl-critical{color:var(--bad);font-weight:600}.lvl-error{color:var(--bad)}.lvl-warn{color:var(--warn)}.lvl-trade{color:var(--accent)}
+.hide{display:none!important}
+/* sniper */
+.snp-head{background:linear-gradient(135deg,var(--panel),var(--panel2))}
+.snp-title{font-weight:750;letter-spacing:.8px;font-size:15px}.snp-title b{color:var(--warn)}
+.snp-bal{font-size:30px;font-weight:750;font-variant-numeric:tabular-nums;line-height:1.1}
+.pipe{display:flex;gap:6px;overflow-x:auto;padding:6px 0 2px}
+.pipe .st{flex:1;min-width:92px;border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;background:var(--panel2);position:relative}
+.pipe .st b{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);font-weight:600}
+.pipe .st .n{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}.pipe .st .r{font-size:11px;color:var(--bad)}
+.pipe .st.hot{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn) inset}
+.snp-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.snp-card{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--panel2)}
+.snp-card .x{font-size:22px;font-weight:750;font-variant-numeric:tabular-nums}
+.chk{display:inline-block;min-width:16px;text-align:center;font-weight:700}
+.scen{display:grid;grid-template-columns:60px 50px 90px 1fr;gap:6px;font-size:12px;margin-top:6px}
+.disclaimer{font-size:12px;color:var(--muted);margin-top:16px}
+@media (max-width:600px){main{padding:12px}header{padding:10px 12px}.kpi{margin-left:0;width:100%;gap:12px}}
+</style>
+</head>
+<body>
+<div id="login" class="hide">
+  <div class="card">
+    <h2>AI Trader — belépés</h2>
+    <form id="loginForm" class="row" style="flex-direction:column;align-items:stretch">
+      <input id="pw" type="password" placeholder="Jelszó" autocomplete="current-password" required>
+      <button class="primary" type="submit">Belépés</button>
+      <div id="loginErr" class="bad"></div>
+      <div class="muted" style="font-size:12px">Ha nem állítottál be APP_PASSWORD-öt, a generált jelszó a szolgáltatás naplójában van.</div>
+    </form>
+  </div>
+</div>
+
+<div id="app" class="hide">
+<header>
+  <h1>AI Trader</h1>
+  <span id="tmode" class="badge"></span>
+  <span id="cmode" class="badge"></span>
+  <span id="flags"></span>
+  <div class="kpi">
+    <span>Tőke <b id="equity">–</b></span>
+    <span>Ma <b id="daypnl">–</b></span>
+    <span title="AI-költség ma / napi keret">AI <b id="aicost">–</b></span>
+    <span title="Ciklusok állapota"><span id="health" class="dot"></span></span>
+  </div>
+</header>
+<nav id="tabs">
+  <button data-t="overview" class="on">Áttekintés</button><button data-t="sniper">🎯 Sniper</button><button data-t="scan">Szkenner</button><button data-t="market">Piac</button>
+  <button data-t="decisions">Döntések</button><button data-t="news">Hírek</button>
+  <button data-t="chat">Chat</button><button data-t="log">Napló</button>
+</nav>
+<main>
+<section id="t-overview">
+  <div class="grid">
+    <div class="card">
+      <h2>Vezérlés</h2>
+      <div class="row" style="margin-bottom:10px">
+        <div class="seg" id="modeSeg">
+          <button data-m="auto" title="Az AI önállóan kereskedik">Auto</button>
+          <button data-m="approve" title="Az AI javasol, te hagyod jóvá">Jóváhagyás</button>
+          <button data-m="manual" title="Csak tanácsot ad, te kereskedsz">Kézi</button>
+        </div>
+      </div>
+      <div class="row">
+        <button id="pauseBtn">Szünet</button>
+        <button id="analyzeBtn" class="primary">Elemzés most</button>
+        <button id="killBtn" class="danger hide">Vészfék feloldása</button>
+      </div>
+      <div id="startErr" class="bad" style="margin-top:8px"></div>
+      <div id="aiNote" class="muted" style="margin-top:8px;font-size:12px"></div>
+    </div>
+    <div class="card">
+      <h2>Kézi megbízás</h2>
+      <form id="orderForm" class="row">
+        <input id="oSym" list="symList" placeholder="Ticker (TSLA, GC=F, BTC/USDT…)" required style="width:190px" autocomplete="off">
+        <select id="oSide"><option value="long">Vétel (long)</option><option value="short">Short</option></select>
+        <input id="oAmt" type="number" min="1" step="any" placeholder="Összeg USD" required style="width:140px">
+        <input id="oStop" type="number" step="any" placeholder="Stop (opc.)" style="width:110px">
+        <input id="oTp" type="number" step="any" placeholder="Cél (opc.)" style="width:110px">
+        <button class="primary" type="submit">Küldés</button>
+      </form>
+      <div class="muted" style="font-size:12px;margin-top:6px">Bármely részvény, ETF, áru, deviza vagy kripto. Stop nélkül 2×ATR stopot teszek. A kockázati korlátok a kézi megbízásra is érvényesek; zárt piacon nem nyit.</div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <div class="row"><h2 style="margin:0">Demó-értékelés (mehet-e éles pénz?)</h2><span class="sp"></span><b id="evStatus"></b></div>
+    <div id="evReason" class="muted" style="margin:6px 0 8px"></div>
+    <div id="evChecks" class="row"></div>
+    <div class="muted" style="font-size:12px;margin-top:8px">Szabály: legalább 90 nap és 30 lezárt kötés után díjak után verje a BTC megtartását, és a visszaesés maradjon 15% alatt. Ha nem: nincs éles pénz, újratervezés.</div>
+  </div>
+  <div class="card" style="margin-top:12px" id="propCard"><h2>Jóváhagyásra vár</h2><div id="proposals" class="muted">Nincs függő javaslat.</div></div>
+  <div class="card" style="margin-top:12px"><h2>Nyitott pozíciók</h2><div class="scroll"><table id="posTable"></table></div><div id="noPos" class="muted">Nincs nyitott pozíció.</div></div>
+  <h2 style="font-size:13px;color:var(--muted);margin:18px 2px 8px;text-transform:uppercase;letter-spacing:.6px">Piacok</h2>
+  <div class="grid" id="mkts"></div>
+  <div class="grid" style="margin-top:12px">
+    <div class="card"><h2>Tőkegörbe (30 nap)</h2><div id="eqchart"></div></div>
+    <div class="card"><h2>Eredmény</h2><table id="stats"></table></div>
+  </div>
+  <p class="disclaimer">Figyelem: a bot döntései valószínűségeken alapulnak, nem garantálnak nyereséget. A rövid távú árfolyam nem jelezhető előre megbízhatóan; a cél a fegyelmezett kockázatkezelés és egy kicsi, mérhető előny. Valódi pénzt csak hónapokig tartó, pozitív papírkereskedés után érdemes rábízni.</p>
+</section>
+
+<section id="t-scan" class="hide">
+  <div class="card">
+    <div class="row"><h2 style="margin:0">Keresés bármely instrumentumra</h2></div>
+    <div class="row" style="margin-top:10px">
+      <input id="searchQ" placeholder="Cégnév vagy ticker: tesla, siemens, arany, EURUSD…" style="flex:1;min-width:200px" autocomplete="off">
+      <button id="searchGo" class="primary">Keresés</button>
+    </div>
+    <div id="searchRes" style="margin-top:8px"></div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <div class="row"><h2 style="margin:0">Fókusz és figyelőlista</h2><span class="sp"></span><span id="univ" class="muted"></span></div>
+    <div id="focusList" class="row" style="margin-top:10px"></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">A fókuszt a szkenner óránként frissíti a teljes piacból; a kitűzött, a kézzel felvett és a nyitott pozíciós instrumentumok mindig benne maradnak. Ezekről dönt Claude.</div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <div class="row"><h2 style="margin:0">Önfejlesztés</h2><span class="sp"></span><span id="autoAge" class="muted"></span><button id="autoRun">Önértékelés most</button></div>
+    <div id="autoLast" class="muted" style="margin:8px 0"></div>
+    <div id="playbook" class="row" style="margin-bottom:8px"></div>
+    <div id="autoNotes" style="white-space:pre-wrap;font-size:13px"></div>
+    <h2 style="margin:14px 0 6px">A bot saját figyelőlistája</h2><div id="aiWatch"></div>
+    <div class="muted" style="font-size:12px;margin-top:8px">A bot a paramétereit és a figyelőlistáját magától hangolja, de csak az általad beállított kereteken belül: a kockázatot csak szigoríthatja. A vészféket, a veszteséghatárokat és az éles/papír kapcsolót csak te állíthatod.</div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>Makrokép</h2><div id="macro" class="row"></div></div>
+  <div class="card" style="margin-top:12px">
+    <div class="row"><h2 style="margin:0">Teljes piaci rangsor</h2><span class="sp"></span><span id="scanAge" class="muted"></span><button id="scanRun">Szkennelés most</button></div>
+    <div class="scroll" style="margin-top:8px"><table id="scanTable"></table></div>
+  </div>
+</section>
+
+<section id="t-market" class="hide">
+  <div class="card">
+    <div class="row" style="margin-bottom:10px"><select id="mSym"></select><select id="mTf"></select><span class="sp"></span><span id="mPrice" class="muted"></span></div>
+    <div id="chart"></div>
+  </div>
+  <div class="grid" style="margin-top:12px">
+    <div class="card"><h2>Technikai kép</h2><table id="mTech"></table></div>
+    <div class="card"><h2>Előrejelző (walk-forward)</h2><div id="mFc"></div></div>
+    <div class="card"><h2>Legutóbbi döntés</h2><div id="mDec" class="muted">–</div></div>
+  </div>
+</section>
+
+<section id="t-decisions" class="hide"><div id="decList"></div></section>
+
+<section id="t-news" class="hide">
+  <div class="card"><div class="row"><h2 style="margin:0">Webes helyzetkép</h2><span class="sp"></span><button id="searchBtn">Keresés most</button></div><div id="digest" class="muted" style="margin-top:10px">–</div></div>
+  <div class="card" style="margin-top:12px"><h2>Hírek a nagy portálokról</h2><div id="newsList"></div></div>
+  <div class="card" style="margin-top:12px"><h2>Források állapota</h2><div id="feeds" class="row"></div></div>
+</section>
+
+<section id="t-chat" class="hide">
+  <div class="card chatbox">
+    <div class="row" style="margin-bottom:8px;font-size:12px"><span id="relayDot" class="dot"></span><span id="relayTxt" class="muted"></span></div>
+    <div class="msgs" id="msgs"></div>
+    <form class="chatin" id="chatForm"><textarea id="chatIn" placeholder="Kérdezz a bottól… (pl. Mit gondolsz most a BTC-ről? / Zárd le az ETH felét.)"></textarea><button class="primary" type="submit" id="chatSend">Küldés</button></form>
+  </div>
+</section>
+
+<section id="t-sniper" class="hide">
+  <div class="card snp-head">
+    <div class="row" style="align-items:flex-start">
+      <div><div class="snp-title">🎯 AI SNIPER <b>//</b> memecoin <span class="badge paper">PAPÍR</span> <span id="snpStatus" class="pill"></span></div>
+        <div class="muted" id="snpChains" style="margin-top:4px"></div></div>
+      <span class="sp"></span>
+      <div style="text-align:right"><div class="muted" style="font-size:11px;letter-spacing:.6px">EGYENLEG</div><div class="snp-bal" id="snpBal">–</div><div id="snpSub" class="muted"></div></div>
+    </div>
+    <div class="row" style="margin-top:10px"><button id="snpToggle">–</button><button id="snpCloseAll" class="danger">Mind eladása</button><span class="muted" id="snpErr" style="font-size:12px"></span></div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>Sniper pipeline (24 óra)</h2><div class="row muted" id="snpCounts" style="font-size:12px"></div><div class="pipe" id="snpPipe"></div></div>
+  <div class="card" style="margin-top:12px"><h2>Nyitott snipe-ok</h2><div id="snpOpen" class="snp-grid"></div><div id="snpNoOpen" class="muted">Nincs nyitott snipe.</div></div>
+  <div class="card" style="margin-top:12px"><h2>Kérdezd az AI-t a sniperről</h2>
+    <form class="chatin" id="snpAsk" style="margin-top:0"><textarea id="snpAskIn" placeholder="pl. Miért nem vett semmit az elmúlt órában? / Mi történt a PEPE snipe-pal?"></textarea><button class="primary" type="submit">Kérdés</button></form></div>
+  <div class="grid" style="margin-top:12px">
+    <div class="card"><h2>Friss jelöltek</h2><div id="snpCand" class="muted">–</div></div>
+    <div class="card"><h2>Tranzakciók</h2><div class="scroll"><table id="snpTx"></table></div><div id="snpNoTx" class="muted">Még nincs tranzakció.</div></div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>Lezárt snipe-ok</h2><div class="scroll"><table id="snpClosed"></table></div></div>
+  <div class="disclaimer" id="snpRules"></div>
+</section>
+
+<section id="t-log" class="hide"><div class="card"><div id="events"></div></div></section>
+</main>
+</div>
+<div class="toast" id="toast"></div>
+<datalist id="symList"></datalist>
+
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== null && v !== undefined) e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k !== null && k !== undefined) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+};
+const fmt = (x, d = 2) => x === null || x === undefined || isNaN(x) ? "–" :
+  (Math.abs(x) >= 100 ? Number(x).toLocaleString("hu-HU", {maximumFractionDigits: d}) : Number(x).toPrecision(6).replace(/\.?0+$/, ""));
+const pct = (x, d = 2) => x === null || x === undefined ? "–" : (x >= 0 ? "+" : "") + (x * 100).toFixed(d) + "%";
+const tm = ts => new Date(ts * 1000).toLocaleString("hu-HU", {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"});
+const KIND = {stock: "részvény", etf: "ETF", future: "határidős", forex: "deviza", crypto: "kripto", index: "index"};
+const ACT = {OPEN_LONG: "Vétel", OPEN_SHORT: "Short", CLOSE: "Zárás", REDUCE: "Csökkentés", ADJUST: "Módosítás", HOLD: "Tartás"};
+const ST = {pending: "vár", executed: "végrehajtva", blocked: "elutasítva (kockázat)", rejected: "elutasítva", expired: "lejárt", failed: "sikertelen", unknown: "egyeztetés", approved: "jóváhagyva"};
+let S = null, lastEvent = 0, tab = "overview", chart = null, candleSeries = null, eqChart = null, eqSeries = null, priceLines = [];
+
+function toast(msg, ms = 3500) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), ms); }
+
+async function api(path, opts = {}) {
+  const o = {credentials: "same-origin", headers: {}, ...opts};
+  if (o.body !== undefined) { o.method = o.method || "POST"; o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(o.body); }
+  if (o.method && o.method !== "GET") o.headers["X-Requested-With"] = "axt";
+  const r = await fetch(path, o);
+  if (r.status === 401) { showLogin(); throw new Error("belépés szükséges"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+  return data;
+}
+const post = (p, body = {}) => api(p, {method: "POST", body});
+
+function showLogin() { $("#app").classList.add("hide"); $("#login").classList.remove("hide"); }
+$("#loginForm").addEventListener("submit", async e => {
+  e.preventDefault(); $("#loginErr").textContent = "";
+  try { await post("/api/login", {password: $("#pw").value}); $("#login").classList.add("hide"); boot(); }
+  catch (err) { $("#loginErr").textContent = err.message; }
+});
+
+document.querySelectorAll("#tabs button").forEach(b => b.addEventListener("click", () => setTab(b.dataset.t)));
+function setTab(t) {
+  tab = t;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  document.querySelectorAll("main > section").forEach(s => s.classList.toggle("hide", s.id !== "t-" + t));
+  if (t === "sniper") loadSniper(); if (t === "market") loadMarket(); if (t === "scan") loadScan(); if (t === "decisions") loadDecisions(); if (t === "news") loadNews(); if (t === "chat") loadChat();
+}
+
+async function refresh() {
+  try { S = await api("/api/state"); } catch (e) { return; }
+  $("#tmode").textContent = S.trading_mode === "live" ? "ÉLES PÉNZ" : "PAPÍR";
+  $("#tmode").className = "badge " + (S.trading_mode === "live" ? "live" : "paper");
+  $("#cmode").textContent = {auto: "Auto", approve: "Jóváhagyás", manual: "Kézi"}[S.control_mode];
+  $("#flags").textContent = (S.halted ? "🛑 vészfék " : "") + (S.paused ? "⏸ szünet" : "");
+  $("#equity").textContent = fmt(S.equity) + " USD";
+  $("#daypnl").textContent = pct(S.day_pnl_pct); $("#daypnl").className = S.day_pnl_pct >= 0 ? "good" : "bad";
+  const b = S.ai_budget; $("#aicost").textContent = !b.enabled ? "ki" : b.provider === "gemini" ? "Gemini (ingyenes)" : `$${b.spent_today_usd.toFixed(2)} / $${b.budget_usd}`;
+  $("#health").className = "dot " + (S.health.ok ? "ok" : "bad");
+  $("#health").title = Object.entries(S.health.loops).map(([k, v]) => `${k}: ${v.ok ? "ok" : (v.error || "késik")}`).join("\n");
+  document.querySelectorAll("#modeSeg button").forEach(x => x.classList.toggle("on", x.dataset.m === S.control_mode));
+  $("#pauseBtn").textContent = S.paused ? "Folytatás" : "Szünet";
+  $("#killBtn").classList.toggle("hide", !S.halted);
+  $("#startErr").textContent = S.start_error ? "A motor nem indult: " + S.start_error : "";
+  $("#aiNote").textContent = !b.enabled ? `AI kikapcsolva: ${b.disabled_reason}. A szabályalapú stratégia dolgozik.` :
+    (b.cooldown_seconds ? `AI pihen ${b.cooldown_seconds} mp-ig: ${b.last_error}` : (S.last_decision ? `Utolsó döntés: ${tm(S.last_decision.ts)} (${S.last_decision.source === "ai" ? "AI" : "szabályalapú"})` : "Még nem volt döntés."));
+  fillSymbols();
+  renderProposals(); renderPositions(); renderMarkets(); renderEquity(); renderStats(); renderEval();
+}
+
+function fillSymbols() {
+  const key = S.focus.join(",");
+  if (fillSymbols._k !== key) {
+    fillSymbols._k = key;
+    const ms = $("#mSym"), cur = ms.value;
+    ms.replaceChildren(...S.focus.map(x => el("option", {value: x, text: `${x} — ${(S.markets[x] || {}).name || ""}`})));
+    if (S.focus.includes(cur)) ms.value = cur;
+    $("#symList").replaceChildren(...S.focus.map(x => el("option", {value: x, label: (S.markets[x] || {}).name || ""})));
+  }
+  const tf = $("#mTf");
+  if (!tf.options.length) [S.settings.decision_tf, ...S.settings.context_tfs, "1m"].forEach(x => tf.append(el("option", {value: x, text: x})));
+}
+
+async function renderEval() {
+  const d = await api("/api/evaluation").catch(() => null); if (!d) return;
+  const col = {"átment": "good", "megbukott": "bad", "folyamatban": "warn"}[d.status] || "";
+  $("#evStatus").textContent = d.status; $("#evStatus").className = col; $("#evReason").textContent = d.reason || "";
+  const c = d.checks || {}, box = $("#evChecks"); box.replaceChildren();
+  const item = (label, txt, ok) => box.append(el("span", {class: "pill", style: "font-size:13px;padding:4px 10px"}, ok ? "✓ " : "· ", label + ": ", el("b", {text: txt})));
+  if (c.napok) item("napok", `${c.napok.value} / ${c.napok.need}`, c.napok.ok);
+  if (c.lezart_kotesek) item("lezárt kötés", `${c.lezart_kotesek.value} / ${c.lezart_kotesek.need}`, c.lezart_kotesek.ok);
+  if (c.hozam_vs_btc) item("hozam vs. BTC", `${pct(c.hozam_vs_btc.value)} vs ${c.hozam_vs_btc.bench === null ? "–" : pct(c.hozam_vs_btc.bench)}`, c.hozam_vs_btc.ok);
+  if (c.max_drawdown) item("max. visszaesés", pct(c.max_drawdown.value), c.max_drawdown.ok);
+}
+
+function renderProposals() {
+  const box = $("#proposals"); box.replaceChildren();
+  const pend = S.proposals.filter(p => p.status === "pending");
+  if (!pend.length) { box.textContent = "Nincs függő javaslat."; box.className = "muted"; return; }
+  box.className = "";
+  for (const p of pend) {
+    const pl = (p.payload || {}).planned || {};
+    box.append(el("div", {class: "item"},
+      el("div", {class: "row"}, el("b", {text: `${p.symbol} — ${ACT[p.action] || p.action}`}), el("span", {class: "pill", text: p.source}),
+        el("span", {class: "sp"}),
+        el("button", {class: "primary", text: "Jóváhagyás", onclick: () => act(`/api/proposals/${p.id}/approve`)}),
+        el("button", {text: "Elutasítás", onclick: () => act(`/api/proposals/${p.id}/reject`)})),
+      el("div", {class: "muted", text: (p.payload || {}).thesis || ""}),
+      pl.notional ? el("div", {class: "muted", text: `Terv: ${fmt(pl.notional)} USDT, stop ${fmt(pl.stop)}, cél ${fmt(pl.take_profit)}, kockázat ${fmt(pl.risk_usd)}`}) : null));
+  }
+}
+
+async function act(path, body) {
+  try { const r = await post(path, body); toast(r.status ? `Állapot: ${ST[r.status] || r.status}${r.reason ? " — " + r.reason : ""}` : "Kész"); }
+  catch (e) { toast("Hiba: " + e.message); }
+  refresh();
+}
+
+function renderPositions() {
+  const t = $("#posTable"); t.replaceChildren();
+  $("#noPos").classList.toggle("hide", S.positions.length > 0);
+  if (!S.positions.length) return;
+  t.append(el("tr", {}, ...["Piac", "Irány", "Menny.", "Belépő", "Ár", "Eredmény", "Stop", "Cél", ""].map(h => el("th", {text: h}))));
+  for (const p of S.positions) {
+    const open = (window._openPos || []).find(x => x.symbol === p.symbol);
+    t.append(el("tr", {}, el("td", {text: p.symbol}), el("td", {text: p.side === "long" ? "long" : "short"}), el("td", {text: fmt(p.qty)}),
+      el("td", {text: fmt(p.entry)}), el("td", {text: fmt(p.price)}), el("td", {class: p.pnl >= 0 ? "good" : "bad", text: fmt(p.pnl)}),
+      el("td", {text: fmt(p.stop)}), el("td", {text: fmt(p.take_profit)}),
+      el("td", {}, el("button", {text: "Fele", onclick: () => closePos(p.symbol, 0.5)}), " ", el("button", {class: "danger", text: "Zárás", onclick: () => closePos(p.symbol, 1)}))));
+  }
+}
+async function closePos(symbol, fraction) {
+  if (!confirm(`${symbol}: ${fraction === 1 ? "teljes zárás" : "fele zárása"} piaci áron?`)) return;
+  const r = await api("/api/positions"); const p = r.open.find(x => x.symbol === symbol); if (!p) return toast("Nincs ilyen pozíció");
+  act(`/api/positions/${p.id}/close`, {fraction});
+}
+
+function renderMarkets() {
+  const box = $("#mkts"); box.replaceChildren();
+  for (const [sym, m] of Object.entries(S.markets)) {
+    const f = m.forecast || {}, s = m.sentinel || {};
+    const fcLine = (k, label) => f[k] ? el("div", {class: "row", style: "font-size:12px"}, el("span", {style: "width:70px", text: label}),
+      el("div", {class: "bar sp"}, el("i", {style: `width:${Math.round((f[k].p || 0) * 100)}%;background:${k === "crash" ? "var(--bad)" : "var(--accent)"}`})),
+      el("span", {class: "muted", text: `${Math.round((f[k].p || 0) * 100)}% (átl. ${Math.round((f[k].base || 0) * 100)}%)`})) : null;
+    box.append(el("div", {class: "card", style: "cursor:pointer", onclick: () => { $("#mSym").value = sym; setTab("market"); }},
+      el("div", {class: "row"}, el("b", {text: sym}), el("span", {class: "pill", text: KIND[m.kind] || m.kind || ""}),
+        el("span", {class: "muted", style: "font-size:12px", text: m.open ? "● nyitva" : "○ zárva"}), el("span", {class: "sp"}), el("b", {text: fmt(m.price)}),
+        el("span", {class: (m.change_24h || 0) >= 0 ? "good" : "bad", text: m.change_24h === null || m.change_24h === undefined ? "" : (m.change_24h >= 0 ? "+" : "") + Number(m.change_24h).toFixed(2) + "%"})),
+      el("div", {style: "font-size:12px", text: m.name || ""}),
+      el("div", {class: "muted", style: "margin:4px 0 8px", text: `Trend: ${m.trend || "–"} · RSI ${fmt(m.rsi)} · villám z ${s.z5 ?? "–"}${s.alert ? " ⚠️ " + s.alert.kind : ""}${m.why ? " · " + m.why : ""}`}),
+      fcLine("up", "emelkedés"), fcLine("crash", "zuhanás"),
+      f.up ? el("div", {class: "muted", style: "font-size:11px;margin-top:4px", text: `Modell: ${f.up.q || "–"}${f.up.auc ? " (AUC " + f.up.auc + ")" : ""}`}) : null));
+  }
+}
+
+function renderEquity() {
+  if (!window.LightweightCharts || !S.equity_curve.length) return;
+  if (!eqChart) {
+    eqChart = LightweightCharts.createChart($("#eqchart"), chartOpts(200)); eqSeries = eqChart.addAreaSeries({lineWidth: 2});
+    new ResizeObserver(() => eqChart.applyOptions({width: $("#eqchart").clientWidth})).observe($("#eqchart"));
+  }
+  eqSeries.setData(S.equity_curve.map(([t, v]) => ({time: t, value: v})));
+}
+
+function renderStats() {
+  const st = S.stats, t = $("#stats"); t.replaceChildren();
+  const rows = [["Lezárt kötések", st.closed_trades], ["Nyerési arány", st.win_rate === null ? "–" : Math.round(st.win_rate * 100) + "%"],
+    ["Realizált eredmény", fmt(st.realized_pnl)], ["Kezdőtőke (papír)", st.start_equity ? fmt(st.start_equity) : "–"],
+    ["Kitettség", fmt(S.exposure)], ["Készpénz", fmt(S.cash)], ["AI-hívások ma", (S.ai_budget.by_purpose || []).map(x => `${x.purpose}: ${x.calls}`).join(", ") || "–"]];
+  rows.forEach(([k, v]) => t.append(el("tr", {}, el("td", {class: "muted", text: k}), el("td", {text: v}))));
+}
+
+function chartOpts(h) {
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  return {height: h, layout: {background: {color: "transparent"}, textColor: dark ? "#8d97a8" : "#5d6675"},
+    grid: {vertLines: {color: dark ? "#1b2335" : "#eef0f4"}, horzLines: {color: dark ? "#1b2335" : "#eef0f4"}},
+    timeScale: {timeVisible: true, secondsVisible: false}, rightPriceScale: {borderVisible: false}, crosshair: {mode: 1}};
+}
+
+async function addWatch(sym, open = true) {
+  try { await post("/api/watchlist", {symbol: sym}); toast(`${sym} felvéve; a teljes elemzés 1–2 perc.`); await refresh();
+    if (open) { fillSymbols._k = null; fillSymbols(); $("#mSym").value = sym; setTab("market"); } }
+  catch (e) { toast("Hiba: " + e.message); }
+}
+async function doSearch() {
+  const q = $("#searchQ").value.trim(); if (!q) return;
+  const box = $("#searchRes"); box.textContent = "Keresés…";
+  try {
+    const r = await api("/api/search?q=" + encodeURIComponent(q)); box.replaceChildren();
+    if (!r.length) box.textContent = "Nincs találat.";
+    r.forEach(x => box.append(el("div", {class: "item row"}, el("b", {text: x.symbol}), el("span", {text: x.name || ""}),
+      el("span", {class: "pill", text: x.type || ""}), el("span", {class: "muted", text: x.exchange || ""}), el("span", {class: "sp"}),
+      el("button", {class: "primary", text: "Elemzés / figyelés", onclick: () => addWatch(x.symbol)}))));
+  } catch (e) { box.textContent = "Hiba: " + e.message; }
+}
+$("#searchGo").addEventListener("click", doSearch);
+$("#searchQ").addEventListener("keydown", e => { if (e.key === "Enter") doSearch(); });
+$("#scanRun").addEventListener("click", async () => {
+  $("#scanRun").disabled = true; toast("Szkennelés a teljes piacon (~20 mp)…", 8000);
+  try { await post("/api/scan/run?full=true"); await loadScan(); await refresh(); } catch (e) { toast(e.message); } finally { $("#scanRun").disabled = false; }
+});
+$("#autoRun").addEventListener("click", async () => {
+  $("#autoRun").disabled = true; toast("Önértékelés… (fél perc is lehet)", 6000);
+  try { await post("/api/autonomy/run"); await loadAuto(); } catch (e) { toast(e.message); } finally { $("#autoRun").disabled = false; }
+});
+const PB = {min_confidence: "min. meggyőződés", risk_per_trade: "kockázat / kötés", max_open_positions: "max. pozíció", min_reward_risk: "min. nyereség/kockázat", focus_size: "fókusz mérete"};
+async function loadAuto() {
+  const d = await api("/api/autonomy").catch(() => null); if (!d) return;
+  $("#autoAge").textContent = d.last ? `utoljára ${tm(d.last.ts)}` : `${d.hours} óránként fut`;
+  $("#autoLast").textContent = d.last ? d.last.assessment : "Még nem futott önértékelés (az első az indulás után kb. 7 perccel).";
+  const pb = $("#playbook"); pb.replaceChildren();
+  Object.entries(d.playbook).forEach(([k, v]) => { const dflt = d.defaults[k], b = d.bounds[k];
+    pb.append(el("span", {class: "pill", style: "font-size:13px;padding:4px 10px", title: `keret: ${b[0]} … ${b[1]}`}, `${PB[k] || k}: `, el("b", {text: v}), v !== dflt ? el("span", {class: "muted", text: ` (alap ${dflt})`}) : null)); });
+  $("#autoNotes").textContent = d.notes ? "Jegyzeteim:\n" + d.notes : "";
+  const aw = $("#aiWatch"); aw.replaceChildren(); const ents = Object.entries(d.ai_watch);
+  if (!ents.length) aw.append(el("div", {class: "muted", text: "Még üres."}));
+  ents.forEach(([sym, v]) => aw.append(el("div", {class: "item row"}, el("b", {text: sym}), el("span", {text: v.why}), el("span", {class: "sp"}),
+    el("span", {class: "muted", text: `${Math.round((Date.now() / 1000 - v.ts) / 86400)} napja`}))));
+  $("#univ").textContent = `Univerzum: ${d.universe.toLocaleString("hu-HU")} instrumentum (ebből ${d.listed.toLocaleString("hu-HU")} a teljes tőzsdei listából)`;
+}
+async function loadScan() {
+  loadAuto();
+  const d = await api("/api/scan").catch(() => null); if (!d) return;
+  const fl = $("#focusList"); fl.replaceChildren();
+  for (const sym of d.focus) {
+    const extra = d.watch_extra.includes(sym), pinned = d.pinned.includes(sym);
+    fl.append(el("span", {class: "pill", style: "font-size:13px;padding:4px 10px;cursor:pointer", title: (d.scan?.why || {})[sym] || "",
+      onclick: () => { $("#mSym").value = sym; setTab("market"); }}, sym + (pinned ? " 📌" : extra ? " ★" : ""),
+      extra ? el("span", {style: "margin-left:6px", text: "✕", onclick: async ev => { ev.stopPropagation(); await post("/api/watchlist/remove", {symbol: sym}); loadScan(); refresh(); }}) : null));
+  }
+  const sc = d.scan; const mb = $("#macro"); mb.replaceChildren();
+  if (!sc) { $("#scanAge").textContent = "még nem futott"; return; }
+  $("#scanAge").textContent = `${tm(sc.ts)} · ${sc.scanned} instrumentum · ${sc.seconds} mp`;
+  Object.entries(sc.macro || {}).forEach(([k, v]) => mb.append(el("div", {class: "card", style: "padding:8px 12px;min-width:130px"},
+    el("div", {class: "muted", style: "font-size:12px", text: v.name}), el("b", {text: fmt(v.price)}),
+    el("div", {class: (v.ret_5d || 0) >= 0 ? "good" : "bad", style: "font-size:12px", text: `5 nap ${pct(v.ret_5d)} · ${v.trend}`}))));
+  const t = $("#scanTable"); t.replaceChildren(el("tr", {}, ...["#", "Ticker", "Név", "Típus", "Ár", "1 nap", "20 nap", "60 nap", "Jelek", "Pont", ""].map(h => el("th", {text: h}))));
+  sc.top.forEach((r, i) => t.append(el("tr", {},
+    el("td", {class: "muted", text: i + 1}), el("td", {}, el("b", {text: r.symbol})), el("td", {text: (r.name || "").slice(0, 28)}),
+    el("td", {text: KIND[r.kind] || r.kind}), el("td", {text: fmt(r.price)}),
+    el("td", {class: (r.ret_1d || 0) >= 0 ? "good" : "bad", text: pct(r.ret_1d, 1)}), el("td", {text: pct(r.ret_20d, 1)}), el("td", {text: pct(r.ret_60d, 1)}),
+    el("td", {style: "font-size:12px", text: [r.breakout && "csúcs", r.breakdown && "mélypont", r.trend_up && "trend↑", r.trend_down && "trend↓", Math.abs(r.unusual_z || 0) >= 2 && `szokatlan ${(+r.unusual_z).toFixed(1)}σ`, r.news && "hír"].filter(Boolean).join(", ")}),
+    el("td", {text: (+r.score).toFixed(2)}),
+    el("td", {}, d.focus.includes(r.symbol) ? el("span", {class: "muted", text: "fókuszban"}) : el("button", {text: "Elemzés", onclick: () => addWatch(r.symbol)})))));
+}
+
+$("#mSym").addEventListener("change", loadMarket); $("#mTf").addEventListener("change", loadMarket);
+async function loadMarket() {
+  if (!S) return;
+  let d; try { d = await api(`/api/candles?symbol=${encodeURIComponent($("#mSym").value)}&tf=${encodeURIComponent($("#mTf").value)}`); }
+  catch (e) { $("#mPrice").textContent = "Az adatok még töltődnek (1–2 perc), vagy ehhez az idősíkhoz nincs adat."; return; }
+  if (window.LightweightCharts) {
+    if (!chart) {
+      chart = LightweightCharts.createChart($("#chart"), chartOpts(380)); candleSeries = chart.addCandlestickSeries();
+      new ResizeObserver(() => chart.applyOptions({width: $("#chart").clientWidth})).observe($("#chart"));
+    }
+    candleSeries.setData(d.candles.map(r => ({time: Math.floor(r[0] / 1000), open: r[1], high: r[2], low: r[3], close: r[4]})));
+    priceLines.forEach(l => candleSeries.removePriceLine(l)); priceLines = [];
+    for (const p of d.open) {
+      priceLines.push(candleSeries.createPriceLine({price: p.entry_price, color: "#7c93ff", lineStyle: 2, title: "belépő"}));
+      if (p.stop) priceLines.push(candleSeries.createPriceLine({price: p.stop, color: "#ff6b5e", lineStyle: 2, title: "stop"}));
+      if (p.take_profit) priceLines.push(candleSeries.createPriceLine({price: p.take_profit, color: "#34c27a", lineStyle: 2, title: "cél"}));
+    }
+    const marks = [];
+    for (const p of [...d.open, ...d.closed]) {
+      marks.push({time: Math.floor(p.opened_at), position: "belowBar", color: "#7c93ff", shape: "arrowUp", text: "be"});
+      if (p.closed_at) marks.push({time: Math.floor(p.closed_at), position: "aboveBar", color: (p.pnl || 0) >= 0 ? "#34c27a" : "#ff6b5e", shape: "arrowDown", text: "ki"});
+    }
+    const first = d.candles.length ? Math.floor(d.candles[0][0] / 1000) : 0;
+    candleSeries.setMarkers(marks.filter(m => m.time >= first).sort((a, b) => a.time - b.time));
+  }
+  $("#mPrice").textContent = d.price ? `Most: ${fmt(d.price.last)}` : "";
+  const a = (d.analysis || {}).tf || {}, t = $("#mTech"); t.replaceChildren();
+  [["Trend", a.trend], ["RSI", fmt(a.rsi)], ["ATR", `${fmt(a.atr)} (${pct(a.atr_pct)})`], ["EMA 20 / 50 / 200", `${fmt(a.ema20)} / ${fmt(a.ema50)} / ${fmt(a.ema200)}`],
+    ["Támasz", (a.support || []).map(x => fmt(x)).join(", ") || "–"], ["Ellenállás", (a.resistance || []).map(x => fmt(x)).join(", ") || "–"],
+    ["Jelek", [a.breakout_up && "kitörés ↑", a.breakdown && "letörés ↓", a.squeeze && "összenyomott volatilitás", a.volume_surge && "forgalomugrás"].filter(Boolean).join(", ") || "–"],
+    ["Hozam 1 / 24 / 72 gyertya", `${pct(a.ret?.["1"])} / ${pct(a.ret?.["24"])} / ${pct(a.ret?.["72"])}`]]
+    .forEach(([k, v]) => t.append(el("tr", {}, el("td", {class: "muted", text: k}), el("td", {text: v ?? "–"}))));
+  const fc = (d.analysis || {}).forecast || {}, fb = $("#mFc"); fb.replaceChildren();
+  if (!fc.available) fb.append(el("div", {class: "muted", text: fc.reason || "nincs adat"}));
+  else {
+    fb.append(el("div", {class: "muted", style: "margin-bottom:6px", text: `Következő ${fc.horizon_bars} gyertya · 1σ sáv: ${fmt(fc.range_1sigma[0])} – ${fmt(fc.range_1sigma[1])}`}));
+    const nm = {up: "Emelkedés", crash: "Zuhanás (≥1,5σ)", pump: "Kilövés (≥1,5σ)"};
+    for (const [k, v] of Object.entries(fc.targets)) fb.append(el("div", {class: "item"}, el("b", {text: nm[k] || k}), ` ${Math.round(v.p * 100)}% `,
+      el("span", {class: "muted", text: `(történeti ${Math.round(v.base_rate * 100)}%, ${v.quality}${v.oos_auc ? ", AUC " + v.oos_auc : ""})`})));
+  }
+  const decs = await api("/api/decisions?limit=1").catch(() => []);
+  const dd = (decs[0]?.decisions || []).find(x => x.symbol === $("#mSym").value), mb = $("#mDec"); mb.replaceChildren();
+  if (dd) mb.append(decisionBlock(dd, (decs[0].outcomes || {})[dd.symbol])); else mb.textContent = "–";
+}
+
+function decisionBlock(d, outcome) {
+  const oc = outcome ? el("span", {class: "pill " + (outcome.status === "executed" ? "good" : outcome.status === "pending" ? "warn" : "bad"),
+    title: outcome.reason || "", text: (ST[outcome.status] || outcome.status) + (outcome.reason ? ": " + outcome.reason : "")}) : null;
+  const box = el("div", {}, el("div", {class: "row"}, el("b", {text: `${d.symbol}: ${ACT[d.action] || d.action}`}),
+    el("span", {class: "muted", text: `meggyőződés ${Math.round((d.confidence || 0) * 100)}%`}), oc),
+    el("div", {style: "margin:4px 0", text: d.thesis || ""}),
+    d.invalidation ? el("div", {class: "muted", text: "Cáfolná: " + d.invalidation}) : null,
+    (d.stop_loss || d.take_profit) ? el("div", {class: "muted", text: `Stop ${fmt(d.stop_loss)} · Cél ${fmt(d.take_profit)}`}) : null);
+  if ((d.scenarios || []).length) {
+    const g = el("div", {class: "scen"});
+    const nm = {bull: "🐂 bika", base: "◽ alap", bear: "🐻 medve"};
+    d.scenarios.forEach(s => g.append(el("span", {text: nm[s.name] || s.name}), el("b", {text: Math.round(s.probability * 100) + "%"}),
+      el("span", {text: fmt(s.target_price)}), el("span", {class: "muted", text: s.path})));
+    box.append(g);
+  }
+  return box;
+}
+
+async function loadDecisions() {
+  const list = await api("/api/decisions?limit=20").catch(() => []), box = $("#decList"); box.replaceChildren();
+  if (!list.length) box.append(el("div", {class: "card muted", text: "Még nem volt döntés. Az első kör pár perccel az indulás után fut."}));
+  for (const d of list) {
+    const c = el("div", {class: "card", style: "margin-bottom:12px"},
+      el("div", {class: "row"}, el("b", {text: tm(d.ts)}), el("span", {class: "pill", text: d.source === "ai" ? "AI" : "szabályalapú"}),
+        d.risk_regime ? el("span", {class: "pill", text: "kockázat: " + d.risk_regime}) : null, el("span", {class: "sp"}),
+        el("span", {class: "muted", text: (d.triggers || []).map(t => t.reason).join(", ") + (d.cost_usd ? ` · $${d.cost_usd}` : "")})),
+      el("p", {text: d.market_view || ""}));
+    for (const x of d.decisions || []) c.append(el("div", {class: "item"}, decisionBlock(x, (d.outcomes || {})[x.symbol])));
+    if ((d.lessons || []).length) c.append(el("div", {class: "muted", text: "Tanulság: " + d.lessons.join(" · ")}));
+    box.append(c);
+  }
+}
+
+$("#searchBtn").addEventListener("click", async () => {
+  $("#searchBtn").disabled = true; toast("Keresek a weben… (fél perc is lehet)", 6000);
+  try { await post("/api/search"); await loadNews(); } catch (e) { toast(e.message); } finally { $("#searchBtn").disabled = false; }
+});
+async function loadNews() {
+  const d = await api("/api/news?hours=24").catch(() => null); if (!d) return;
+  const dg = $("#digest"); dg.replaceChildren();
+  const s = d.search[0];
+  if (s) {
+    dg.className = "";
+    dg.append(el("div", {class: "muted", style: "margin-bottom:6px", text: `${tm(s.ts)} · kockázat: ${(s.data || {}).risk_level || "–"}`}), el("div", {style: "white-space:pre-wrap", text: s.text}));
+    if ((s.sources || []).length) {
+      const src = el("div", {style: "margin-top:8px;font-size:12px"});
+      s.sources.slice(0, 10).forEach(x => { const a = el("a", {href: x.url, target: "_blank", rel: "noopener noreferrer", text: x.title || x.url}); src.append(a, el("br")); });
+      dg.append(src);
+    }
+  } else { dg.className = "muted"; dg.textContent = "Még nincs webes keresés (óránként fut, vagy indítsd kézzel)."; }
+  const nl = $("#newsList"); nl.replaceChildren();
+  const items = d.news.filter(n => n.triaged === 1 || n.prefilter >= 0.3).slice(0, 120);
+  if (!items.length) nl.append(el("div", {class: "muted", text: "Még nincs hír."}));
+  for (const n of items) {
+    const sent = n.sentiment ?? 0;
+    nl.append(el("div", {class: "item"},
+      el("div", {class: "row"}, el("span", {class: "pill", text: n.source}), n.urgency === "breaking" ? el("span", {class: "pill bad", text: "friss"}) : null,
+        (n.assets || []).map ? el("span", {class: "muted", style: "font-size:12px", text: (n.assets || []).join(" ")}) : null,
+        el("span", {class: "sp"}), el("span", {class: sent > 0.15 ? "good" : sent < -0.15 ? "bad" : "muted", text: n.triaged === 1 ? `${sent >= 0 ? "+" : ""}${sent.toFixed(1)} · hatás ${Math.round((n.impact || 0) * 100)}%` : ""})),
+      n.url ? el("a", {href: n.url, target: "_blank", rel: "noopener noreferrer", text: n.title}) : el("div", {text: n.title}),
+      n.rationale ? el("div", {class: "muted", style: "font-size:12px", text: n.rationale}) : null));
+  }
+  const fd = $("#feeds"); fd.replaceChildren();
+  d.feeds.forEach(f => fd.append(el("span", {class: "pill", title: f.error || "", text: `${f.ok ? "●" : "○"} ${f.source}`})));
+}
+
+let lastChatId = 0, relayWaiting = null;
+async function loadChat() {
+  const h = await api("/api/chat").catch(() => []), box = $("#msgs"); box.replaceChildren();
+  if (!h.length) box.append(el("div", {class: "msg assistant", text: "Szia! Kérdezz bármit a piacról, a pozíciókról vagy a döntéseimről."}));
+  h.forEach(m => { addMsg(m.role, m.content, (m.meta || {}).proposals, (m.meta || {}).via); lastChatId = Math.max(lastChatId, m.id); });
+  if (h.some(m => (m.meta || {}).relay === "pending")) showRelayWait();
+  box.scrollTop = box.scrollHeight;
+  relayStatus();
+}
+async function relayStatus() {
+  const r = await api("/api/relay/status").catch(() => null);
+  $("#relayDot").className = "dot " + (r && r.online ? "ok" : "");
+  $("#relayTxt").textContent = !r || !r.enabled ? "A bot saját AI-ja válaszol." :
+    r.online ? "Claude (a fejlesztő munkamenet) kapcsolódva: az üzeneteid hozzá mennek, ő válaszol." :
+    "Claude munkamenet most nincs kapcsolódva: a bot saját AI-ja válaszol.";
+}
+function showRelayWait() {
+  if (relayWaiting) return;
+  relayWaiting = el("div", {class: "msg assistant muted", text: "Claude-nak továbbítva, a válasza itt jelenik meg…"});
+  $("#msgs").append(relayWaiting); $("#msgs").scrollTop = $("#msgs").scrollHeight;
+}
+async function pollChat() {
+  if (tab !== "chat") return;
+  const news = await api("/api/chat?after=" + lastChatId).catch(() => []);
+  for (const m of news) {
+    if (m.id <= lastChatId) continue;
+    lastChatId = Math.max(lastChatId, m.id);
+    if (m.role === "assistant") {
+      if (relayWaiting) { relayWaiting.remove(); relayWaiting = null; }
+      if (!sending) { pendBusy = false; hidePending(); }
+      addMsg("assistant", m.content, (m.meta || {}).proposals, (m.meta || {}).via);
+    }
+  }
+  relayStatus();
+}
+
+// "Gondolkodom" / "Várakozás" buborék: a szerver állapotából él, ezért újratöltés vagy app-váltás után is látszik,
+// és a válasz (a pollChat hozza) akkor is megérkezik, ha közben az oldal frissült.
+let pend = null, pendBusy = false, pendStart = 0, pendWaitEnd = 0, sending = false;
+function showPending() {
+  if (!pend || !pend.isConnected) {
+    pend = el("div", {class: "msg assistant muted"}); $("#msgs").append(pend); $("#msgs").scrollTop = $("#msgs").scrollHeight;
+  }
+  const left = Math.ceil((pendWaitEnd - Date.now()) / 1000);
+  pend.textContent = left > 0 ? `Várakozás: még ${left} mp (az ingyenes AI 45 mp-enként válaszol)…`
+                              : `Gondolkodom… ${Math.max(0, Math.round((Date.now() - pendStart) / 1000))} mp`;
+}
+function hidePending() { if (pend) { pend.remove(); pend = null; } }
+async function chatStatus() {
+  if (tab !== "chat" || document.hidden) return;
+  const st = await api("/api/chat/status").catch(() => null);
+  if (!st) return;
+  if (st.busy) {
+    if (!pendBusy) pendStart = Date.now() - (st.elapsed_s || 0) * 1000;
+    pendWaitEnd = st.wait_s > 0 ? Date.now() + st.wait_s * 1000 : 0;
+  }
+  pendBusy = st.busy || sending;
+}
+setInterval(chatStatus, 2000);
+setInterval(() => { if (tab !== "chat") return; if (pendBusy) showPending(); else hidePending(); }, 1000);
+setInterval(() => { if (!document.hidden) pollChat(); }, 3000);
+function addMsg(role, text, proposals, via) {
+  const m = el("div", {class: "msg " + role, text});
+  if (via === "claude-code") m.prepend(el("div", {class: "muted", style: "font-size:11px;margin-bottom:4px", text: "Claude"}));
+  for (const p of proposals || []) if (p.status === "pending") m.append(el("div", {style: "margin-top:8px"},
+    el("button", {class: "primary", text: `Jóváhagyás (#${p.id})`, onclick: () => act(`/api/proposals/${p.id}/approve`)}), " ",
+    el("button", {text: "Elutasítás", onclick: () => act(`/api/proposals/${p.id}/reject`)})));
+  $("#msgs").append(m); $("#msgs").scrollTop = $("#msgs").scrollHeight;
+}
+$("#chatForm").addEventListener("submit", async e => {
+  e.preventDefault(); const txt = $("#chatIn").value.trim(); if (!txt) return;
+  $("#chatIn").value = ""; addMsg("user", txt); $("#chatSend").disabled = true;
+  sending = true; pendBusy = true; pendStart = Date.now(); pendWaitEnd = 0; showPending();
+  try {
+    const r = await post("/api/chat", {message: txt});
+    if (r.relay) { lastChatId = Math.max(lastChatId, r.id); sending = false; pendBusy = false; hidePending(); showRelayWait(); }
+    else { sending = false; await pollChat(); pendBusy = false; hidePending(); }  // a választ egy helyről (pollChat) rajzoljuk: nincs dupla
+  } catch (err) {
+    sending = false; pendBusy = false; hidePending();
+    addMsg("assistant", "Hiba: " + err.message + " (ha a válasz közben elkészül, magától megjelenik)");
+  } finally { sending = false; $("#chatSend").disabled = false; refresh(); }
+});
+// ---------------------------------------------------------------- sniper
+const CH = {solana: "Solana", base: "Base", ethereum: "Ethereum", bsc: "BSC"};
+const usd = x => (x < 0 ? "−$" : "$") + Math.abs(x).toLocaleString("hu-HU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const mc = x => !x ? "–" : x >= 1e6 ? "$" + (x / 1e6).toFixed(2) + "M" : "$" + (x / 1e3).toFixed(1) + "K";
+const ago = ts => { const s = Math.max(0, Date.now() / 1000 - ts); return s < 90 ? Math.round(s) + " mp" : s < 5400 ? Math.round(s / 60) + " p" : Math.round(s / 3600) + " ó"; };
+let SN = null;
+async function loadSniper() {
+  try { SN = await api("/api/sniper"); } catch (e) { return; }
+  if (!SN.available) { $("#snpStatus").textContent = "kikapcsolva (SNIPER=off)"; return; }
+  const st = SN.stats;
+  $("#snpBal").textContent = usd(st.equity); $("#snpBal").className = "snp-bal " + (st.equity >= st.start ? "good" : "bad");
+  $("#snpSub").textContent = `${st.mult.toFixed(2)}× a kezdő ${usd(st.start)}-hoz · ${st.closed} kötés · ${st.wins}W/${st.losses}L` +
+    (st.profit_factor ? ` · PF ${st.profit_factor.toFixed(2)}` : "");
+  $("#snpStatus").textContent = SN.stopped ? "🛑 leállt" : SN.enabled ? "● fut" : "⏸ áll";
+  $("#snpStatus").className = "pill " + (SN.enabled ? "good" : "bad");
+  $("#snpToggle").textContent = SN.enabled ? "Sniper szüneteltetése" : "Sniper indítása";
+  $("#snpChains").textContent = SN.chains.map(c => CH[c] || c).join(" · ") + " · friss párok · papírpénz, külön számla" +
+    (SN.last_step ? ` · utolsó kör ${ago(SN.last_step)}` : "");
+  $("#snpErr").textContent = SN.stopped || SN.error || "";
+  $("#snpCounts").textContent = `ellenőrizve ${SN.counts.checked} · snipe ${SN.counts.sniped} · elutasítva ${SN.counts.rejected}`;
+  const stages = ["pair", "contract", "holders", "devlp", "buy", "sell"], last = (SN.candidates[0] || {}).stage;
+  $("#snpPipe").replaceChildren(...stages.map(s => el("div", {class: "st" + (s === last ? " hot" : "")}, el("b", {text: SN.stage_names[s]}),
+    el("div", {class: "n", text: SN.funnel[s].passed}), s === "buy" || s === "sell" ? el("div", {class: "r muted", text: s === "buy" ? "vétel" : "eladás"})
+      : el("div", {class: "r", text: SN.funnel[s].rejected ? "✗ " + SN.funnel[s].rejected : "\u00a0"}))));
+  $("#snpNoOpen").classList.toggle("hide", SN.open.length > 0);
+  $("#snpOpen").replaceChildren(...SN.open.map(p => el("div", {class: "snp-card"},
+    el("div", {class: "row"}, el("b", {}, p.url ? el("a", {href: p.url, target: "_blank", rel: "noopener", text: p.symbol}) : p.symbol),
+      el("span", {class: "pill", text: CH[p.chain] || p.chain}), el("span", {class: "sp"}), el("span", {class: "muted", text: ago(p.opened_at)})),
+    el("div", {class: "x " + (p.x >= 1 ? "good" : "bad"), text: (p.x >= 1 ? "+" : "") + ((p.x - 1) * 100).toFixed(1) + "%"}),
+    el("div", {class: "muted", text: `piaci érték ${mc(p.entry_fdv)} → ${mc(p.fdv)}`}),
+    el("div", {class: "muted", text: `bekerülés ${usd(p.cost_usd)} · most ${usd(p.value)}${p.tp1_done ? " · fele eladva" : ""}`}),
+    el("div", {class: p.pnl >= 0 ? "good" : "bad", text: "eredmény " + usd(p.pnl)}))));
+  $("#snpCand").replaceChildren(...SN.candidates.slice(0, 20).map(c => {
+    const idx = stages.indexOf(c.stage);
+    const chips = stages.slice(0, 5).map((s, i) => el("span", {class: "chk " + (i < idx || (i === idx && c.ok) ? "good" : i === idx ? "bad" : "muted"),
+      title: SN.stage_names[s], text: i < idx || (i === idx && c.ok) ? "✓" : i === idx ? "✗" : "·"}));
+    return el("div", {class: "item"}, el("div", {class: "row"}, el("b", {text: c.symbol || "?"}), el("span", {class: "pill", text: CH[c.chain] || c.chain}),
+      ...chips, el("span", {class: "sp"}), el("span", {class: "muted", text: ago(c.ts)})), el("div", {class: "muted", style: "font-size:12px", text: c.reason}));
+  }));
+  $("#snpNoTx").classList.toggle("hide", SN.tx.length > 0);
+  $("#snpTx").replaceChildren(...(SN.tx.length ? [el("tr", {}, ...["Idő", "Típus", "Token", "USD", "Piaci érték", "Ok"].map(h => el("th", {text: h})))] : []),
+    ...SN.tx.map(t => el("tr", {}, el("td", {text: ago(t.ts)}), el("td", {class: t.side === "BUY" ? "good" : "bad", text: t.side === "BUY" ? "VÉTEL" : "ELADÁS"}),
+      el("td", {text: `${t.symbol} (${CH[t.chain] || t.chain})`}), el("td", {text: usd(t.usd)}), el("td", {text: mc(t.fdv)}),
+      el("td", {class: "muted", style: "font-size:12px", text: (t.reason || "").slice(0, 60)}))));
+  $("#snpClosed").replaceChildren(...(SN.closed.length ? [el("tr", {}, ...["Zárva", "Token", "Be", "Ki", "Eredmény", "Ok"].map(h => el("th", {text: h})))] : []),
+    ...SN.closed.map(c => el("tr", {}, el("td", {text: tm(c.closed_at)}), el("td", {text: `${c.symbol} (${CH[c.chain] || c.chain})`}),
+      el("td", {text: usd(c.cost_usd)}), el("td", {text: usd(c.proceeds_usd)}), el("td", {class: c.pnl >= 0 ? "good" : "bad", text: usd(c.pnl)}),
+      el("td", {class: "muted", style: "font-size:12px", text: (c.reason || "").slice(0, 80)}))));
+  $("#snpRules").textContent = "Szabályok: " + SN.rules + " Papírpénz: a valóságban a MEV-botok, a késés és a rug pullok miatt az eredmény rosszabb lehet.";
+}
+$("#snpToggle").addEventListener("click", async () => { try { await post("/api/sniper/toggle"); loadSniper(); } catch (e) { toast(e.message); } });
+$("#snpCloseAll").addEventListener("click", async () => {
+  if (!confirm("Minden nyitott snipe eladása most?")) return;
+  try { const r = await post("/api/sniper/close_all"); toast(`${r.closed} snipe eladva`); loadSniper(); } catch (e) { toast(e.message); }
+});
+$("#snpAsk").addEventListener("submit", e => {
+  e.preventDefault(); const q = $("#snpAskIn").value.trim(); if (!q) return;
+  $("#snpAskIn").value = ""; setTab("chat"); $("#chatIn").value = "[Sniper] " + q; $("#chatForm").requestSubmit();
+});
+$("#snpAskIn").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#snpAsk").requestSubmit(); } });
+
+$("#chatIn").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chatForm").requestSubmit(); } });
+
+async function pollEvents() {
+  const ev = await api("/api/events?after=" + lastEvent).catch(() => []), box = $("#events");
+  for (const e of ev) {
+    lastEvent = Math.max(lastEvent, e.id);
+    box.prepend(el("div", {class: "item lvl-" + e.level}, el("span", {class: "muted", text: tm(e.ts) + " "}), el("span", {class: "pill", text: e.kind}), e.message));
+    if (lastEvent && (e.level === "critical" || e.kind === "open" || e.kind === "close") && Date.now() / 1000 - e.ts < 30) toast(e.message, 6000);
+  }
+  while (box.children.length > 400) box.lastChild.remove();
+}
+
+document.querySelectorAll("#modeSeg button").forEach(b => b.addEventListener("click", () => {
+  if (b.dataset.m === "auto" && S && S.trading_mode === "live" && !confirm("Auto mód ÉLES pénzzel: a bot jóváhagyás nélkül kereskedik. Biztos?")) return;
+  act("/api/mode", {mode: b.dataset.m});
+}));
+$("#pauseBtn").addEventListener("click", () => act(S && S.paused ? "/api/resume" : "/api/pause"));
+$("#analyzeBtn").addEventListener("click", () => { act("/api/analyze"); toast("Elemzés elindítva, a döntés fél-egy perc múlva látszik.", 5000); });
+$("#killBtn").addEventListener("click", () => { if (confirm("Feloldod a vészféket? A bot újra nyithat pozíciót.")) act("/api/kill/reset"); });
+$("#orderForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const body = {symbol: $("#oSym").value, side: $("#oSide").value, amount_usd: parseFloat($("#oAmt").value),
+    stop_loss: $("#oStop").value ? parseFloat($("#oStop").value) : null, take_profit: $("#oTp").value ? parseFloat($("#oTp").value) : null};
+  if (!confirm(`${body.side === "long" ? "Vétel" : "Short"}: ${body.symbol}, ${body.amount_usd} USDT. Mehet?`)) return;
+  act("/api/order", body);
+});
+
+let timers = [];
+async function boot() {
+  $("#app").classList.remove("hide");
+  await refresh(); await pollEvents();
+  timers.forEach(clearInterval);
+  timers = [setInterval(() => { if (!document.hidden) refresh(); }, 5000), setInterval(() => { if (!document.hidden) pollEvents(); }, 5000),
+    setInterval(() => { if (!document.hidden && tab === "market") loadMarket(); }, 30000),
+    setInterval(() => { if (!document.hidden && tab === "sniper") loadSniper(); }, 5000)];
+}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").then(r => r.update()).catch(() => {});
+
+// Mindig a legfrissebb felület: ha új verzió települt, az oldal magától újratölt.
+let loadedVersion = null;
+async function checkVersion() {
+  try {
+    const r = await fetch("/api/version", {cache: "no-store"}); const v = (await r.json()).version;
+    if (loadedVersion === null) loadedVersion = v; else if (v !== loadedVersion) location.reload();
+  } catch (e) { /* hálózati hiba: a következő ellenőrzés újrapróbálja */ }
+}
+checkVersion(); setInterval(checkVersion, 30000);
+// Minden belépéskor (az app előtérbe kerül) azonnal friss chat és friss adatok.
+function onEnter() {
+  if (document.hidden) return;
+  checkVersion();
+  if (!$("#app").classList.contains("hide")) { refresh(); pollEvents(); if (tab === "chat") loadChat(); }
+}
+document.addEventListener("visibilitychange", onEnter);
+window.addEventListener("focus", onEnter);
+window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+api("/api/state").then(() => boot()).catch(() => showLogin());
+</script>
+</body>
+</html>
