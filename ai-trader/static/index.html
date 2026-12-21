@@ -880,7 +880,8 @@ async function loadChat() {
   box.scrollTop = 1e9;
 }
 function addMsg(role, text, meta) {
-  const m = el("div", {class: "msg " + role}, role === "assistant" ? el("div", {class: "by", text: "AI TRADER"}) : null, text);
+  const parts = String(text || "").split(/\*\*(.+?)\*\*/g).map((t, i) => i % 2 ? el("b", {text: t}) : t);  // **félkövér**, biztonságosan
+  const m = el("div", {class: "msg " + role}, role === "assistant" ? el("div", {class: "by", text: "AI TRADER"}) : null, parts);
   for (const p of (meta || {}).proposals || []) if (p.status === "pending") m.append(el("div", {style: "margin-top:8px;display:flex;gap:6px"},
     el("button", {class: "btn sm g", text: "JÓVÁHAGYÁS", onclick: () => act(`/api/proposals/${p.id}/approve`, "Jóváhagyva")}),
     el("button", {class: "btn sm r", text: "ELUTASÍTÁS", onclick: () => act(`/api/proposals/${p.id}/reject`, "Elutasítva")})));
