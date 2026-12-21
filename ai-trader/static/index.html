@@ -857,13 +857,13 @@ async function loadRadar() {
   let d; try { d = await api("/api/radar?hours=24"); } catch (e) { return; }
   const ok = d.feeds.filter(f => f.ok).length; $("#radarSrc").textContent = `${ok}/${d.feeds.length} FORRÁS`;
   const box = $("#radarList");
-  const items = d.items.filter(x => (x.impact || 0) >= 0.5).concat(d.items.filter(x => (x.impact || 0) < 0.5)).slice(0, 25);
+  const items = d.items.filter(x => (x.impact || 0) >= 0.75).concat(d.items.filter(x => (x.impact || 0) < 0.75)).slice(0, 25);
   if (!items.length) { box.replaceChildren(el("div", {class: "empty", text: "A radar most gyűjti az első jelzéseket (2 percenként frissül)."})); return; }
   box.replaceChildren(...items.map(x => el("div", {class: "news"}, el("div", {class: "who", text: x.who.toUpperCase()}),
     el("div", {}, x.url ? el("a", {class: "tt", href: x.url, target: "_blank", rel: "noopener noreferrer", style: "color:var(--tx)", text: x.title}) : el("div", {class: "tt", text: x.title}),
       el("div", {class: "meta"}, el("span", {text: x.age_min < 60 ? x.age_min + " perce" : Math.round(x.age_min / 60) + " órája"}),
         x.impact != null ? el("span", {}, "hatás ", el("span", {class: "bar"}, el("i", {style: `width:${Math.round(x.impact * 100)}%`}))) : null,
-        (x.impact || 0) >= 0.7 ? el("span", {class: "chip a", text: "PIACMOZGATÓ"}) : null)))));
+        (x.impact || 0) >= 0.75 ? el("span", {class: "chip a", text: "PIACMOZGATÓ"}) : null)))));
 }
 
 // ======================================================================= CHAT

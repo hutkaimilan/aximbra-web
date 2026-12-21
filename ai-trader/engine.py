@@ -103,6 +103,7 @@ class Engine:
         self._last_alert: dict[tuple[str, str], tuple[float, str]] = {}
         self._last_equity_snap = 0.0
         self._last_triage = 0.0
+        self._last_radar_trigger = 0.0
         self._cash_cache: tuple[float, float] = (0.0, 0.0)
         self.heartbeats: dict[str, float] = {}
         self.errors: dict[str, str] = {}
@@ -637,7 +638,9 @@ class Engine:
                              f"📡 {item['who']}: {item['title'][:300]}", None, {"assets": item.get("assets")})
             self.notify(f"📡 {item['who']}: {item['title'][:300]}", key=f"radar{item['id']}", min_gap_s=3600,
                         urgent=item["impact"] >= 0.8)
-        if radar:
+        if radar and time.time() - self._last_radar_trigger >= 900:
+            # radar miatt legfeljebb 15 percenként indul külön döntési kör (AI-keret, zajszűrés)
+            self._last_radar_trigger = time.time()
             self.trigger("news", True, None, f"Radar – {radar[0]['who']}: {radar[0]['title'][:200]}")
         urgent = []
         if time.time() - self._last_triage >= (1200 if self.s.frugal else 0):  # takarékos módban 20 percenként

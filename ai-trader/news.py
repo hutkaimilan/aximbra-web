@@ -67,27 +67,35 @@ DISASTER_WORDS = ["red alert", "orange alert", "red earthquake", "orange earthqu
                   "red flood", "orange flood", "tsunami", "red volcano", "orange volcano", "red drought", "nuclear",
                   "pandemic", "outbreak", "blackout", "refinery fire", "pipeline explosion", "port closure"]
 MAG_RE = re.compile(r"\b(?:M|magnitude)\s?(\d(?:\.\d)?)", re.I)
-RADAR_MOVER_WORDS = TRUMP_MARKET_WORDS + ["coin", "token", "memecoin", "meme coin", "dogecoin", "bitcoin", "ethereum",
-                                          "solana", "shares", "stake", "buy", "sell", "invest", "ipo", "earnings",
-                                          "guidance", "launch", "acquisition", "merger", "lawsuit", "ceasefire",
-                                          "missile", "sanctions", "rate", "hike", "cut", "yen", "euro", "gold"]
+# Csak a címben szereplő erős, cselekvést jelző szavak számítanak azonnali jelzésnek; a többi radar-hírt
+# a (ritkított) AI-értékelés nézi meg. Így egy "Tesla bemutató" vagy "Powell Homes" nem indít riasztást.
+RADAR_STRONG = ["tariff", "rate cut", "rate hike", "cuts rates", "raises rates", "hikes rates", "emergency", "sanction",
+                "invasion", "invade", "missile", "airstrike", "air strike", "ceasefire", "declares war", "war on",
+                "executive order", "bans ", "ban on", "crash", "plunge", "plummet", "soar", "surge", "skyrocket",
+                "record high", "all-time high", "bankrupt", "default", "hacked", "exploit", "seized", "indicted",
+                "resigns", "steps down", "fired", "buys bitcoin", "bought bitcoin", "sells bitcoin", "sold bitcoin",
+                "dumps", "acquire", "acquisition", "merger", "takeover", "launches token", "launches coin", "new coin",
+                "memecoin", "meme coin", "dogecoin", "etf approv", "approves", "approved", "liquidat", "trading halt",
+                "halts", "nuclear", "blockade", "embargo", "shutdown"]
 
 
 def radar_label(source: str) -> str:
     return source.split("–", 1)[-1].strip() if "–" in source else source
 
 
-def radar_assess(source: str, text: str, hits: list[str]) -> tuple[bool, float, str]:
-    """(piaci-e, hatás, indok). Katasztrófánál a súlyosság dönt, személyeknél a piaci szavak."""
-    t = f" {text.lower()} "
+def radar_assess(source: str, title: str, hits: list[str]) -> tuple[bool | None, float, str]:
+    """(piaci-e, hatás, indok). None: nem eldönthető kulcsszóval, az AI-értékelésre marad.
+    Katasztrófánál a súlyosság dönt, személyeknél a cím erős, cselekvést jelző szavai."""
+    t = f" {title.lower()} "
     if "földreng" in source or "katasztróf" in source:
-        m = MAG_RE.search(text)
+        m = MAG_RE.search(title)
         mag = float(m.group(1)) if m else 0.0
         if mag >= 7.0 or any(w in t for w in DISASTER_WORDS):
-            return True, 0.8 if mag >= 7.5 or "red" in t else 0.6, f"katasztrófa ({'M' + str(mag) if mag else 'riasztás'})"
+            return True, 0.85 if mag >= 7.5 or " red " in t else 0.75, f"katasztrófa ({'M' + str(mag) if mag else 'riasztás'})"
         return False, 0.1, "kisebb esemény, nincs várható piaci hatás"
-    market = bool(hits) or any(w in t for w in RADAR_MOVER_WORDS + MACRO_WORDS + SHOCK_WORDS)
-    return market, (0.7 if market else 0.2), ("piaci vonatkozású" if market else "nincs közvetlen piaci vonatkozás")
+    if any(w in t for w in RADAR_STRONG):
+        return True, 0.8 if hits else 0.75, "erős, piacmozgató jelzés a címben"
+    return None, 0.0, ""
 
 
 POS_WORDS = ["surge", "rally", "approve", "record", "gain", "jump", "soar", "inflow", "upgrade", "rise", "beat",
@@ -352,7 +360,9 @@ class NewsWatcher:
                 continue
             text = f"{x['title']} {x['summary']}"
             _, hits = prefilter_score(text, self._kw)
-            market, impact, why = radar_assess(x["source"], text, hits)
+            market, impact, why = radar_assess(x["source"], x["title"], hits)
+            if market is None:
+                continue  # nem egyértelmű: az AI-értékelés dönti el (triage)
             fresh = now - (x.get("published") or x.get("seen") or now) <= TRUMP_FRESH_S
             urgency = "breaking" if market and fresh else ("normal" if fresh else "stale")
             self.store.mark_triaged(x["id"], keyword_sentiment(text), impact, urgency, hits or (["ALL"] if market else []),

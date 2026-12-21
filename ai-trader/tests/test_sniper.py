@@ -213,9 +213,11 @@ def test_manual_mode_makes_pick_instead_of_buying():
 
 def test_radar_assess_people_and_disasters():
     from news import radar_assess
-    assert radar_assess("Radar – Elon Musk", "Elon Musk says Dogecoin will go to the moon", [])[0]
-    assert not radar_assess("Radar – Elon Musk", "Elon Musk attends a family dinner", [])[0]
+    assert radar_assess("Radar – Elon Musk", "Elon Musk's xAI launches new coin on Solana", [])[0] is True
+    assert radar_assess("Radar – Elon Musk", "Tesla Teases a Swiss Rollout With a Snowy Driving Preview", [])[0] is None
+    assert radar_assess("Radar – Fed és jegybankok", "Powell Homes Rewards Realtors, Staff With 13 Cars", [])[0] is None
+    assert radar_assess("Radar – Fed és jegybankok", "Fed's Powell signals emergency rate cut", [])[0] is True
     ok, imp, _ = radar_assess("Radar – földrengések (USGS)", "M 7.6 - 30 km E of Tokyo, Japan", [])
     assert ok and imp >= 0.8
-    assert not radar_assess("Radar – katasztrófák (GDACS)", "Green earthquake (Magnitude 5.8M, Depth:10km) in Fiji", [])[0]
-    assert radar_assess("Radar – katasztrófák (GDACS)", "Red tropical cyclone alert for Philippines", [])[0]
+    assert radar_assess("Radar – katasztrófák (GDACS)", "Green earthquake (Magnitude 5.8M, Depth:10km) in Fiji", [])[0] is False
+    assert radar_assess("Radar – katasztrófák (GDACS)", "Red tropical cyclone alert for Philippines", [])[0] is True
