@@ -98,7 +98,7 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
         # kulcs nélküli Pollinations, átváltással. A chat és (tartalékként) az AI-szűrő is ezt használja.
         from ai_pool import build_pool
         chat_llm = LLM(store, True, s.ai_daily_budget_usd, day_start, fallbacks=False,
-                       client=build_pool(pollinations_key=s.chat_ai_key))
+                       client=build_pool(pollinations_key=s.chat_ai_key, gemini_key=s.gemini_key))
         if engine.brain.llm is not chat_llm:
             engine.brain.fallback = chat_llm
     chat = Chat(engine, llm, s.model_chat, s.effort_chat, engine.researcher.tool(3),

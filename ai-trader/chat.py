@@ -100,7 +100,7 @@ NUM_OR_NULL = {"anyOf": [{"type": "number"}, {"type": "null"}]}
 
 class Chat:
     def __init__(self, engine, llm: LLM, model: str, effort: str, web_tool: dict,
-                 chat_llm: LLM | None = None, chat_model: str = "openai"):
+                 chat_llm: LLM | None = None, chat_model: str = "openai-fast"):
         self.engine, self.llm, self.model, self.effort = engine, llm, model, effort
         # AI-lánc a chathez: fizetős Claude-kulcs mellett a Claude az első; különben a kulcs nélküli chat-AI, mert az
         # ingyenes Gemini-keret (napi ~20 kérés/modell) a kereskedési döntéseké. Ha az első nem megy, jön a következő.

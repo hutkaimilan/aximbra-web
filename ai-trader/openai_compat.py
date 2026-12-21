@@ -29,7 +29,7 @@ from gemini import _Block, _error, _get
 log = logging.getLogger("openai_compat")
 
 DEFAULT_URL = "https://text.pollinations.ai/openai"
-DEFAULT_MODEL = "openai"
+DEFAULT_MODEL = "openai-fast"
 _ids = itertools.count(1)
 # a kulcs nélküli sávban a szolgáltató néha reklámot fűz a válasz végére: azt levágjuk
 _AD_RE = re.compile(r"\n*(?:-{3,}\s*\n+)?\s*🌸.*\Z", re.S)

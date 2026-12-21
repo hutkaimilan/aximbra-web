@@ -44,17 +44,26 @@ PROVIDERS = [
      ("gpt-4.1-mini", "gpt-4o-mini", "mini")),
 ]
 POLLINATIONS_URL = "https://text.pollinations.ai/openai"
+# A Pollinations gyakran átnevezi a modelljeit ("openai" 2026 decemberében érvénytelen aliasra mutatott): a /models
+# listából ezek közül választunk, ha a beállított név hibás.
+POLLINATIONS_MODEL = "openai-fast"
+POLLINATIONS_PREFER = ("openai-fast", "openai", "mistral", "gemini", "deepseek", "llama", "")
+# A Gemini (a kereskedési döntések kulcsa) csak végső tartalék a chatben: akkor kap kérést, ha minden más elbukott.
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+GEMINI_CHAT_MODEL = "gemini-flash-lite-latest"
+GEMINI_PREFER = ("flash-lite", "flash")
 
 
 class _Member:
     def __init__(self, name: str, url: str, model: str, key: str, prefer: tuple, http: httpx.AsyncClient,
-                 max_chars: int):
+                 max_chars: int, reserve: bool = False):
         self.name, self.url, self.key, self.prefer = name, url, key, prefer
+        self.reserve = reserve  # csak akkor próbáljuk, ha a többi elbukott
         self.messages = CompatMessages(url, model, key, http, max_chars)
         self.messages.retry_limited = name == "pollinations"  # kulcsos szolgáltatónál nem várunk: jön a következő
         self.cool_until = 0.0
         self.last_error = ""
-        self.model_checked = False
+        self.model_checked_at = 0.0
         self.http = http
 
     @property
@@ -68,15 +77,10 @@ class _Member:
 
     async def pick_model(self) -> bool:
         """A /models listából a legjobb elérhető modell (ha a beállított már nem létezik). True, ha váltott."""
-        if self.model_checked:
+        if time.time() - self.model_checked_at < 600:  # a lista legfeljebb 10 percenként kérhető le újra
             return False
-        self.model_checked = True
-        base = self.url.rsplit("/chat/completions", 1)[0]
-        try:
-            r = await self.http.get(base + "/models", headers={"Authorization": f"Bearer {self.key}"}, timeout=15)
-            ids = [m.get("id") for m in (r.json().get("data") or []) if m.get("id")]
-        except (httpx.HTTPError, ValueError, AttributeError):
-            return False
+        self.model_checked_at = time.time()
+        ids = await self.list_models()
         for kw in self.prefer:
             hit = next((i for i in ids if kw in i), None)
             if hit and hit != self.model:
@@ -84,6 +88,32 @@ class _Member:
                 self.messages.model = hit
                 return True
         return False
+
+
+    async def list_models(self) -> list[str]:
+        """Modellnevek a /models végpontról. Kétféle formátum: OpenAI ({"data": [{"id"}]}) és Pollinations
+        ([{"name", "aliases"}]); a Pollinations végpontja a /openai előtti gyökér alatt van."""
+        base = self.url.rsplit("/chat/completions", 1)[0]
+        if base == self.url:
+            base = self.url.rsplit("/openai", 1)[0]
+        headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
+        try:
+            r = await self.http.get(base + "/models", headers=headers, timeout=15)
+            data = r.json()
+        except (httpx.HTTPError, ValueError):
+            return []
+        rows = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            return []
+        ids: list[str] = []
+        for m in rows:
+            if isinstance(m, str):
+                ids.append(m)
+            elif isinstance(m, dict):
+                name = m.get("id") or m.get("name")
+                if isinstance(name, str) and name:
+                    ids.append(name)
+        return ids
 
 
 class PoolMessages:
@@ -99,7 +129,8 @@ class PoolMessages:
 
     def order(self) -> list[_Member]:
         # a most azonnal elérhetők a beállítási sorrendben, utánuk a hamarabb felszabadulók
-        return sorted(self.members, key=lambda m: (m.ready_in() > 0, m.ready_in() if m.ready_in() > 0 else 0))
+        # a tartalék (Gemini) mindig a sor végén
+        return sorted(self.members, key=lambda m: (m.reserve, m.ready_in() > 0, m.ready_in() if m.ready_in() > 0 else 0))
 
     async def create(self, **kw) -> Any:
         last: Exception | None = None
@@ -115,14 +146,14 @@ class PoolMessages:
                     return res
                 except anthropic.NotFoundError as e:  # ismeretlen modellnév → választunk egy elérhetőt
                     last = e
-                    if attempt == 0 and m.key and await m.pick_model():
+                    if attempt == 0 and await m.pick_model():
                         continue
                     m.cool_until = time.time() + 3600
                     m.last_error = f"404: {str(e)[:120]}"
                 except anthropic.BadRequestError as e:
                     last = e
                     msg = str(e).lower()
-                    if attempt == 0 and m.key and "model" in msg and await m.pick_model():
+                    if attempt == 0 and "model" in msg and await m.pick_model():
                         continue
                     m.last_error = f"400: {str(e)[:120]}"  # pl. túl hosszú kérés: a következő szolgáltató próbálja
                 except anthropic.RateLimitError as e:
@@ -174,7 +205,7 @@ class PoolClient:
 
 
 def build_pool(env: dict | None = None, client: httpx.AsyncClient | None = None,
-               pollinations_key: str = "", keyed_max_chars: int = 30000) -> PoolClient:
+               pollinations_key: str = "", keyed_max_chars: int = 30000, gemini_key: str = "") -> PoolClient:
     env = os.environ if env is None else env
     http = client or httpx.AsyncClient(timeout=CompatMessages.TIMEOUT)
     members = []
@@ -184,6 +215,12 @@ def build_pool(env: dict | None = None, client: httpx.AsyncClient | None = None,
             model = env.get(f"{name.upper()}_MODEL", "").strip() or model
             members.append(_Member(name, url, model, key, prefer, http, keyed_max_chars))
     pol_max = 0 if pollinations_key else 15000
-    members.append(_Member("pollinations", POLLINATIONS_URL, env.get("CHAT_AI_MODEL", "openai") or "openai",
-                           pollinations_key, (), http, pol_max))
+    pol_model = (env.get("CHAT_AI_MODEL", "") or "").strip()
+    if pol_model in ("", "openai"):  # a régi alapérték már érvénytelen aliasra mutat
+        pol_model = POLLINATIONS_MODEL
+    members.append(_Member("pollinations", POLLINATIONS_URL, pol_model, pollinations_key, POLLINATIONS_PREFER, http,
+                           pol_max))
+    if gemini_key:
+        members.append(_Member("gemini", GEMINI_URL, env.get("GEMINI_CHAT_MODEL", "").strip() or GEMINI_CHAT_MODEL,
+                               gemini_key, GEMINI_PREFER, http, keyed_max_chars, reserve=True))
     return PoolClient(members)

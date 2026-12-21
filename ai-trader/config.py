@@ -273,7 +273,7 @@ class Settings:
     # a chat külön AI-ja (alapból kulcs nélküli, ingyenes, OpenAI-kompatibilis végpont), hogy a Gemini-keret a döntéseké maradjon
     chat_ai: bool = True
     chat_ai_url: str = "https://text.pollinations.ai/openai"
-    chat_ai_model: str = "openai"
+    chat_ai_model: str = "openai-fast"
     chat_ai_key: str = ""
     # memecoin-sniper: papírpénz, külön számla (a fő bot számaitól elkülönítve)
     sniper: bool = True
@@ -508,7 +508,7 @@ def load_settings() -> Settings:
         take_profit_r=_num("TAKE_PROFIT_R", 20.0, 1.0, 100.0),
         breakeven_atr=_num("BREAKEVEN_ATR", _num("TRAIL_ATR", 4.0, 0.5, 10), 0.5, 20),
         chat_ai_url=_str("CHAT_AI_URL", "https://text.pollinations.ai/openai"),
-        chat_ai_model=_str("CHAT_AI_MODEL", "openai"),
+        chat_ai_model=_str("CHAT_AI_MODEL", "openai-fast"),
         chat_ai_key=_str("CHAT_AI_KEY") or _str("POLLINATIONS_TOKEN"),
         telegram_token=_str("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_str("TELEGRAM_CHAT_ID"),
