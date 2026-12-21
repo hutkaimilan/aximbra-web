@@ -79,6 +79,19 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
         engine.sniper = Sniper(store, Cfg(start_usd=s.sniper_start_usd, size_usd=s.sniper_size_usd,
                                           max_open=s.sniper_max_open, chains=s.sniper_chains), engine.notify,
                                auto_fn=lambda: engine.mode == "auto")
+    from lab import Lab
+
+    async def _main_eq() -> float:
+        return (await engine.portfolio()).equity
+
+    def _news_fn() -> tuple[dict, bool]:
+        # pánik: legalább 2 friss (2 órás), mindent érintő, erősen negatív, nagy hatású hír
+        hot = [x for x in store.recent_news(time.time() - 2 * 3600, 300, triaged_only=True)
+               if "ALL" in (x.get("assets") or []) and (x.get("impact") or 0) >= 0.8 and (x.get("sentiment") or 0) <= -0.5]
+        return engine.news.mentions(24), len(hot) >= 2
+
+    engine.lab = Lab(store, engine.market, engine.notify, main_equity=_main_eq,
+                     meme_equity=(lambda: engine.sniper.stats()["equity"]) if engine.sniper else None, news_fn=_news_fn)
     chat_llm = None
     if s.chat_ai:
         # ingyenes AI-készlet: a beállított kulcsos szolgáltatók (Groq, Cerebras, Mistral, OpenRouter, GitHub) és a
@@ -446,6 +459,20 @@ def create_app(settings: Settings | None = None, components=None) -> FastAPI:
         if eng.sniper is None or not eng.sniper.sell_one(sid, "kézi eladás a felületről"):
             raise HTTPException(404, "nincs ilyen nyitott snipe")
         return {"ok": True}
+
+    @app.get("/api/lab")
+    async def lab_state(req: Request):
+        eng: Engine = need(req)
+        if eng.lab is None:
+            return {"started": False, "available": False}
+        return {"available": True, **eng.lab.state()}
+
+    @app.post("/api/lab/restart")
+    async def lab_restart(req: Request):
+        eng: Engine = need(req, True)
+        if eng.lab is None:
+            raise HTTPException(404, "a stratégia-verseny nem érhető el")
+        return await eng.lab.begin("felület (újraindítás)")
 
     @app.post("/api/sniper/reset")
     async def sniper_reset(req: Request):

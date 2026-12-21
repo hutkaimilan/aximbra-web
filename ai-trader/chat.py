@@ -444,6 +444,11 @@ async def live_context(e) -> str:
             out.append("Sniper szabályai: " + e.sniper.rules_text())
         except Exception:
             pass
+    if getattr(e, "lab", None) is not None:
+        try:
+            out.append(e.lab.summary() + " A győztes a 100 nap végén a legtöbb pénzt hozó stratégia; a fő bot az 1. (trend).")
+        except Exception:
+            pass
     out.append(f"Figyelt instrumentumok (fókusz): {', '.join(e.focus[:20])}")
     out.append("STRATÉGIA (a kódban ténylegesen futó szabályok):\n" + strategy_text(e))
     return "\n".join(out)

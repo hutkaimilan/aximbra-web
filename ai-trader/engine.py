@@ -110,7 +110,8 @@ class Engine:
         self._tasks: list[asyncio.Task] = []
         self._bg: set[asyncio.Task] = set()
         self.started_at = time.time()
-        self.sniper = None  # memecoin-sniper (külön papírszámla); a build() köti be
+        self.sniper = None
+        self.lab = None  # stratégia-verseny (lab.py), az app.build() állítja be  # memecoin-sniper (külön papírszámla); a build() köti be
         self.focus: list[str] = []
         self._set_focus(self.store.get("focus", []) or [], quiet=True)
 
@@ -327,6 +328,8 @@ class Engine:
             loops.append(("reconcile", self._reconcile_step, 60))
         if self.sniper is not None:
             loops.append(("sniper", self.sniper.step, self.s.sniper_seconds))
+        if self.lab is not None:
+            loops.append(("lab", self.lab.tick, 1800))
         for name, fn, every in loops:
             self._tasks.append(asyncio.create_task(self._supervise(name, fn, every), name=name))
         self._tasks.append(asyncio.create_task(self._decision_loop(), name="decision"))
