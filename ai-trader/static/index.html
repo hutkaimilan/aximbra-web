@@ -204,11 +204,11 @@ canvas{display:block;width:100%}
 /* ---------------- verseny */
 .tl{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:4px 0 6px}
 .seg5{position:relative;height:54px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.02);padding:8px 9px;overflow:hidden}
-.seg5 .n{font:700 9.5px var(--mono);letter-spacing:.06em;color:var(--dim)} .seg5 .t{font:700 11.5px var(--sans);margin-top:3px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg5 .n{font:700 9.5px var(--mono);letter-spacing:.06em;color:var(--dim)} .seg5 .t{font:700 11.5px var(--sans);margin-top:3px;line-height:1.15;word-break:break-word;hyphens:auto}
 .seg5 .fill{position:absolute;left:0;bottom:0;height:3px;background:var(--sc,var(--g));box-shadow:0 0 10px var(--sc,var(--g))}
 .seg5.on{border-color:var(--sc,var(--g));box-shadow:0 0 18px color-mix(in srgb,var(--sc,var(--g)) 35%,transparent);background:color-mix(in srgb,var(--sc,var(--g)) 8%,transparent)}
 .seg5.past{opacity:.75}
-@media(max-width:560px){.seg5 .t{font-size:10px}.seg5{padding:7px 6px;height:50px}}
+@media(max-width:560px){.seg5 .t{font-size:9.5px}.seg5{padding:6px 5px;height:auto;min-height:52px}.tl{gap:4px}}
 .lb{display:flex;flex-direction:column;gap:8px}
 .lbr{border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.02);padding:12px 14px;animation:slide .35s ease both;cursor:pointer}
 .lbr.on{border-color:var(--sc);box-shadow:0 0 18px color-mix(in srgb,var(--sc) 25%,transparent)}
@@ -216,7 +216,7 @@ canvas{display:block;width:100%}
 .lbr .rk{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;font:800 13px var(--mono);background:rgba(255,255,255,.04);color:var(--mut);flex:none}
 .lbr .rk.g1{background:linear-gradient(135deg,#ffd76a,#ff9d2e);color:#221300;box-shadow:0 0 16px rgba(255,194,75,.5)}
 .lbr .nm{font-weight:800;display:flex;align-items:center;gap:8px}
-.lbr .nm i{width:9px;height:9px;border-radius:50%;background:var(--sc);box-shadow:0 0 8px var(--sc)}
+.lbr .nm i{flex:none;width:9px;height:9px;border-radius:50%;background:var(--sc);box-shadow:0 0 8px var(--sc)}
 .lbr .rt{font:800 22px var(--sans);font-variant-numeric:tabular-nums;text-align:right}
 .lbr .more{display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:13px}
 .lbr.open .more{display:block}
@@ -910,7 +910,7 @@ async function loadRadar() {
 // ======================================================================= VERSENY
 const SC = {trend: "#35e0ff", momentum: "#2bff88", revert: "#a879ff", news: "#ffc24b", meme: "#ff5fd2", bench_BTC: "#7d8ba6", bench_SPY: "#4d5b75"};
 let LAB = null; const labOpen = new Set();
-const LSHORT = {trend: "Trend + AI", momentum: "Momentum", revert: "Visszarend.", news: "AI-hír", meme: "Memecoin"};
+const LSHORT = {trend: "Trend", momentum: "Momen­tum", revert: "Vissza­rend.", news: "AI-hír", meme: "Meme­coin"};
 async function loadLab() {
   try { LAB = await api("/api/lab"); } catch (e) { return; }
   if (!LAB.started) { $("#lDay").textContent = "INDUL…"; $("#lBoard").replaceChildren(el("div", {class: "empty", text: "A próbaidő az első körben automatikusan elindul (fél percen belül)."})); return; }
@@ -932,7 +932,7 @@ async function loadLab() {
       onclick: () => { labOpen.has(s.key) ? labOpen.delete(s.key) : labOpen.add(s.key); row.classList.toggle("open"); }},
       el("div", {class: "top1"}, el("div", {class: "rk" + (i === 0 && s.ret ? " g1" : ""), text: i + 1}),
         el("div", {style: "flex:1;min-width:0"}, el("div", {class: "nm"}, el("i"), s.name, s.active ? el("span", {class: "chip g", text: "AKTÍV"}) : null),
-          el("div", {class: "mono mut", style: "font-size:11.5px;margin-top:3px", text: `${s.equity != null ? usd(s.equity, 0) : "—"} · ${wtxt}` + (s.closed != null ? ` · ${s.closed} kötés, ${s.wins} nyerő` : "")})),
+          el("div", {class: "mono mut", style: "font-size:11.5px;margin-top:3px", text: `${s.equity != null ? usd(s.equity, 0) : "—"} · ${wtxt}` + (s.closed != null ? ` · ${(s.open || []).length} nyitott · ${s.closed} lezárt (${s.wins} nyerő)` : "")})),
         el("div", {class: "rt " + cls(s.ret), text: s.ret == null ? "—" : pct(s.ret, 2)})),
       el("div", {class: "more"}, el("div", {class: "mut", text: s.desc}),
         (s.open || []).length ? el("div", {style: "margin-top:8px"}, el("div", {class: "mono dim", style: "font-size:11px", text: "NYITOTT"}),
