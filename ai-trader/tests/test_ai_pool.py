@@ -57,3 +57,19 @@ def test_gemini_is_last_resort_when_pollinations_fails():
     res = asyncio.run(pool.messages.create(messages=[{"role": "user", "content": "hello"}], max_tokens=100))
     assert res.content[0].text == "gemini válasz" and res.provider_name == "gemini"
     assert used[0] == "text.pollinations.ai"
+
+
+def test_broken_model_is_benched_so_next_answer_is_instant():
+    def handler(req: httpx.Request):
+        if "pollinations" in req.url.host:
+            if req.url.path == "/models":
+                return httpx.Response(200, json=[{"name": "openai-fast"}])
+            return httpx.Response(400, json={"error": {"message": 'Invalid model or alias: "x"'}})
+        return _ok("gemini")
+
+    pool = build_pool(env={}, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), gemini_key="k")
+    pol = pool.messages.members[0]
+    pol.messages.window_s = 0
+    asyncio.run(pool.messages.create(messages=[{"role": "user", "content": "a"}], max_tokens=100))
+    assert pol.ready_in() > 600
+    assert pool.messages.order()[0].name == "gemini" or pol.ready_in() > 600

@@ -155,6 +155,8 @@ class PoolMessages:
                     msg = str(e).lower()
                     if attempt == 0 and "model" in msg and await m.pick_model():
                         continue
+                    if "model" in msg:  # a szolgáltató modellje hibás (nem a kérés): pihentetjük, hogy ne várjunk rá
+                        m.cool_until = time.time() + 900
                     m.last_error = f"400: {str(e)[:120]}"  # pl. túl hosszú kérés: a következő szolgáltató próbálja
                 except anthropic.RateLimitError as e:
                     last = e
