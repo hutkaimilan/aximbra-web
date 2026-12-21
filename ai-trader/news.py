@@ -336,8 +336,8 @@ class NewsWatcher:
         urgent = []
         for x in self.store.untriaged_news(0.0, 200):
             text = f"{x['title']} {x['summary']}"
-            if not is_trump(x["source"], text):
-                continue
+            if x["source"].startswith(RADAR_PREFIX) or not is_trump(x["source"], text):
+                continue  # a radar-források Trump-említéseit a szigorúbb radar-szabály értékeli
             score, hits = prefilter_score(text, self._kw)
             market = trump_market(text, hits)
             fresh = now - (x.get("published") or x.get("seen") or now) <= TRUMP_FRESH_S
