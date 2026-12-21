@@ -178,19 +178,20 @@ def test_llm_wrapper_free_cost_and_cooldown(tmp_path):
     assert not llm2.available("triage")[0] and llm2.available("decision")[0]  # a háttér nem eszi meg a keretet
 
 
-def test_build_picks_gemini_when_only_gemini_key(settings, monkeypatch):
+def test_gemini_never_makes_decisions(settings, monkeypatch):
     from app import build
     from tests.conftest import FakeMarket
     monkeypatch.setenv("GEMINI_API_KEY", "abc")
     from config import load_settings
     s = load_settings()
     comps = build(s, market=FakeMarket(s.symbols))
-    assert comps[1].provider == "gemini" and comps[1].enabled
+    assert comps[1].provider == "anthropic" and not comps[1].enabled  # Gemini-kulcs mellett sincs Gemini-döntés
+    assert comps[4].brain.fallback is None
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    assert build(load_settings(), market=FakeMarket(s.symbols))[1].provider == "anthropic"
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-x")
     comps = build(load_settings(), market=FakeMarket(s.symbols))
-    assert comps[1].provider == "anthropic"  # Claude-kulcs mellett (auto) a Claude az elsődleges
-    monkeypatch.setenv("AI_PROVIDER", "gemini")
-    assert build(load_settings(), market=FakeMarket(s.symbols))[1].provider == "gemini"
+    assert comps[1].provider == "anthropic" and comps[1].enabled
 
 
 def test_to_contents_merges_roles_and_skips_thinking():

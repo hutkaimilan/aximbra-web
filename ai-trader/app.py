@@ -47,12 +47,9 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
     def day_start() -> float:
         return dt.datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
-    if llm_client is None:
-        has_claude = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
-        use_gemini = s.ai_provider == "gemini" or (s.ai_provider == "auto" and not has_claude and s.gemini_key)
-        if use_gemini and s.gemini_key:
-            from gemini import GeminiClient
-            llm_client = GeminiClient(s.gemini_key, s.gemini_models or None, min_interval=s.gemini_min_interval)
+    # A kereskedési döntéseket (és a hírek értékelését) KIZÁRÓLAG Claude hozza: a Gemini semmilyen döntésben nem
+    # vesz részt. Claude-kulcs (ANTHROPIC_API_KEY) nélkül nincs AI-döntés: a szabálymag jeleit a biztonsági vétó
+    # tartja vissza, a nyitott pozíciókat a stopok védik.
     llm = LLM(store, s.ai_enabled, s.ai_daily_budget_usd, day_start, fallbacks=s.claude_fallbacks, client=llm_client)
     if market is None:
         crypto = None
@@ -99,8 +96,7 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
         from ai_pool import build_pool
         chat_llm = LLM(store, True, s.ai_daily_budget_usd, day_start, fallbacks=False,
                        client=build_pool(pollinations_key=s.chat_ai_key, gemini_key=s.gemini_key))
-        if engine.brain.llm is not chat_llm:
-            engine.brain.fallback = chat_llm
+        # nincs tartalék döntéshozó: ha Claude nem válaszol, nem ítél helyette más AI
     chat = Chat(engine, llm, s.model_chat, s.effort_chat, engine.researcher.tool(3),
                 chat_llm=chat_llm, chat_model=s.chat_ai_model)
     return store, llm, market, broker, engine, chat

@@ -77,10 +77,12 @@ A válasz módja (ez a legfontosabb):
 # Mellékhatással járó eszközök: ha ezek közül valamelyik már lefutott, egy másik AI-val nem kezdjük újra a kört
 # (különben dupla javaslat vagy dupla zárás lehetne).
 # Kis keretű (ingyenes) AI-nak csak a legszükségesebb eszközök mennek; a többi adat az ÉLŐ ADATOK blokkban van.
-COMPACT_TOOLS = {"get_market", "search_instrument", "run_analysis", "propose_trade", "close_position", "pause_trading"}
+# Ingyenes (nem Claude) chat-AI-nál nincs végrehajtó eszköz: zárást, szünetet, hangolást csak Claude vagy a tulajdonos
+# indíthat. A javaslatot a tulajdonos hagyja jóvá, az elemzést pedig a (csak Claude-os) döntési kör végzi.
+COMPACT_TOOLS = {"get_market", "search_instrument", "run_analysis", "propose_trade"}
 COMPACT_NOTE = """
 
-Eszközt CSAK akkor hívj, ha a tulajdonos cselekvést kér (zárás, javaslat, szünet, elemzés indítása), vagy olyan
+Eszközt CSAK akkor hívj, ha a tulajdonos cselekvést kér (javaslat, elemzés indítása; zárást és szünetet a felületen a ZÁR / szünet gombbal tud), vagy olyan
 instrumentum adata kell, ami nincs az ÉLŐ ADATOK között. Minden más kérdésre azonnal, eszköz nélkül válaszolj."""
 STATUS_RE = re.compile(r"tők|tok[eé]|pozíci|pozici|állunk|allunk|helyzet|pénz|penz|mínusz|minusz|plusz|nyere|veszt|"
                        r"egyenleg|eredmény|eredmeny|profit|p/l", re.I)
