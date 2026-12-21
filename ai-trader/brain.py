@@ -254,6 +254,8 @@ class Brain:
         self.llm, self.model, self.effort = llm, model, effort
         self.decision_tf, self.tp_r = decision_tf, tp_r
         self.mode, self.knowledge, self.veto_on_error = mode, knowledge, veto_on_error
+        # tartalék AI (az ingyenes AI-készlet): ha a fő AI keretre fut vagy hibázik, ez ítél, hogy ne a hiba vétózzon
+        self.fallback: LLM | None = None
 
     async def decide(self, context: dict, symbols: list[str]) -> tuple[dict, dict]:
         """(döntések, meta). A meta: source=ai|rules|filter, model, cost_usd, note."""
@@ -283,8 +285,15 @@ class Brain:
         if not entries:
             return data, meta
         verdicts: dict[str, dict] = {}
-        ok, why = self.llm.available("decision")
-        if ok:
+        why = ""
+        chain = [(self.llm, self.model)] + ([(self.fallback, "auto")] if self.fallback is not None else [])
+        for llm_i, model_i in chain:
+            if verdicts:
+                break
+            ok, why_i = llm_i.available("decision")
+            if not ok:
+                why = f"{why}; {why_i}" if why else why_i
+                continue
             payload = {
                 "now_utc": context.get("now_utc"),
                 "signals": [{"symbol": d["symbol"], "action": d["action"], "rule_reason": d["thesis"], "stop_loss": d["stop_loss"],
@@ -297,7 +306,7 @@ class Brain:
                 "macro": (context.get("market_scan") or {}).get("macro"),
             }
             try:
-                res = await self.llm.create(purpose="decision", model=self.model, system=self.knowledge + FILTER_OUTPUT,
+                res = await llm_i.create(purpose="decision", model=model_i, system=self.knowledge + FILTER_OUTPUT,
                                             messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)}],
                                             max_tokens=4000, effort="medium", output_schema=FILTER_SCHEMA)
                 out = res.json()
@@ -309,8 +318,10 @@ class Brain:
                                          "reason": str(v.get("reason", ""))[:400]}
                 if out.get("summary"):
                     data["market_view"] += " " + str(out["summary"])[:600]
-            except LLMError as e:
-                why = str(e)
+            except (LLMError, ValueError) as e:
+                name = getattr(llm_i, "provider", "AI")
+                why = f"{why}; {name}: {e}" if why else f"{name}: {e}"
+                log.warning("AI-szűrő (%s) nem ítélt: %s", name, e)
         for d in entries:
             v = verdicts.get(d["symbol"])
             if v is None:  # nincs ítélet (hiba, időtúllépés, kihagyott jel)

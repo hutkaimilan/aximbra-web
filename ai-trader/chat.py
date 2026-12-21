@@ -46,6 +46,8 @@ Magyarul válaszolj, tömören és őszintén.
   a tickerét. Ha nincs a fókuszban, a get_market automatikusan felveszi, és pár perc múlva teljes elemzés lesz róla.
 - Önálló vagy: a saját figyelőlistádat és a paramétereidet magad hangolod (get_playbook, run_self_review), de a vészféket, a
   veszteséghatárokat és az éles/papír kapcsolót csak a tulajdonos állíthatja; ezt mondd meg, ha kérik.
+- Van egy memecoin-sniper modulod is (Solana, Base, Ethereum, BSC friss tokenjei, külön papírszámlán): új pár →
+  szerződés → holderek → fejlesztő + LP ellenőrzés → vétel → követő stopos eladás. Az állapota az ÉLŐ ADATOKBAN van.
 - A get_scan a teljes piac szkennerének rangsorát adja (mi mozog, mi tör ki, mi van hírben).
 - Donald Trump szavait percenként figyeled (Truth Social posztok, Fehér Ház rendeletek, róla szóló piaci hírek);
   ezek a legnagyobb piacmozgatók. Ha róla kérdeznek, az ÉLŐ ADATOK Trump-blokkjából válaszolj, és mondd meg,
@@ -196,7 +198,8 @@ class Chat:
                 if not (text or "").strip():
                     errors.append(f"{llm.provider}: üres válasz")
                     continue
-                self.store.add_chat("assistant", text, {"tools": used, "proposals": proposals, "ai": llm.provider})
+                ai = getattr(getattr(llm.client, "messages", None), "last_used", "") or llm.provider
+                self.store.add_chat("assistant", text, {"tools": used, "proposals": proposals, "ai": ai})
                 return {"text": text, "proposals": proposals, "tools": used}
             return await self._offline("; ".join(errors[-2:]) or "nincs elérhető AI", proposals, used, message)
 
@@ -432,6 +435,15 @@ async def live_context(e) -> str:
                 f"{t['age_min']} perce, {t['source']}: {t['title'][:220]}" for t in tr))
     except Exception:
         pass
+    if getattr(e, "sniper", None) is not None:
+        try:
+            out.append(e.sniper.summary())
+            for s in e.sniper.open_snipes()[:5]:
+                px = s.get("last_price") or s["entry_price"]
+                out.append(f"  nyitott snipe: {s['symbol']} ({s['chain']}) {px / s['entry_price']:.2f}×, bekerülés ${s['cost_usd']:.2f}")
+            out.append("Sniper szabályai: " + e.sniper.rules_text())
+        except Exception:
+            pass
     out.append(f"Figyelt instrumentumok (fókusz): {', '.join(e.focus[:20])}")
     out.append("STRATÉGIA (a kódban ténylegesen futó szabályok):\n" + strategy_text(e))
     return "\n".join(out)

@@ -184,6 +184,7 @@ class CompatMessages:
         self.window_s = 45.0 if ("pollinations" in url and not api_key) else 0.0
         self.next_ok_at = 0.0   # mikortól fogad újra kérést (time.time)
         self.wait_until = 0.0   # ha éppen várunk: meddig
+        self.retry_limited = True  # keretre futáskor kivárjuk-e (az AI-készletben nem: ott a következő szolgáltató jön)
 
     def wait_seconds(self) -> int:
         return max(0, int(round(self.wait_until - time.time())))
@@ -242,7 +243,7 @@ class CompatMessages:
             retry = _retry_after(r)
             if limited:
                 self.next_ok_at = time.time() + retry + 1
-            if attempt == 0 and (r.status_code >= 500 or (limited and retry <= self.MAX_WAIT_S)):
+            if attempt == 0 and (r.status_code >= 500 or (limited and retry <= self.MAX_WAIT_S and self.retry_limited)):
                 log.warning("chat-AI HTTP %s, újrapróbálom %s mp múlva", r.status_code, retry)
                 await self._wait(time.time() + min(retry + 1, self.MAX_WAIT_S))
                 continue

@@ -47,6 +47,19 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
 .toast.on{opacity:.95}
 .lvl-critical{color:var(--bad);font-weight:600}.lvl-error{color:var(--bad)}.lvl-warn{color:var(--warn)}.lvl-trade{color:var(--accent)}
 .hide{display:none!important}
+/* sniper */
+.snp-head{background:linear-gradient(135deg,var(--panel),var(--panel2))}
+.snp-title{font-weight:750;letter-spacing:.8px;font-size:15px}.snp-title b{color:var(--warn)}
+.snp-bal{font-size:30px;font-weight:750;font-variant-numeric:tabular-nums;line-height:1.1}
+.pipe{display:flex;gap:6px;overflow-x:auto;padding:6px 0 2px}
+.pipe .st{flex:1;min-width:92px;border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;background:var(--panel2);position:relative}
+.pipe .st b{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);font-weight:600}
+.pipe .st .n{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}.pipe .st .r{font-size:11px;color:var(--bad)}
+.pipe .st.hot{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn) inset}
+.snp-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.snp-card{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--panel2)}
+.snp-card .x{font-size:22px;font-weight:750;font-variant-numeric:tabular-nums}
+.chk{display:inline-block;min-width:16px;text-align:center;font-weight:700}
 .scen{display:grid;grid-template-columns:60px 50px 90px 1fr;gap:6px;font-size:12px;margin-top:6px}
 .disclaimer{font-size:12px;color:var(--muted);margin-top:16px}
 @media (max-width:600px){main{padding:12px}header{padding:10px 12px}.kpi{margin-left:0;width:100%;gap:12px}}
@@ -79,7 +92,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
   </div>
 </header>
 <nav id="tabs">
-  <button data-t="overview" class="on">Áttekintés</button><button data-t="scan">Szkenner</button><button data-t="market">Piac</button>
+  <button data-t="overview" class="on">Áttekintés</button><button data-t="sniper">🎯 Sniper</button><button data-t="scan">Szkenner</button><button data-t="market">Piac</button>
   <button data-t="decisions">Döntések</button><button data-t="news">Hírek</button>
   <button data-t="chat">Chat</button><button data-t="log">Napló</button>
 </nav>
@@ -190,6 +203,28 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
   </div>
 </section>
 
+<section id="t-sniper" class="hide">
+  <div class="card snp-head">
+    <div class="row" style="align-items:flex-start">
+      <div><div class="snp-title">🎯 AI SNIPER <b>//</b> memecoin <span class="badge paper">PAPÍR</span> <span id="snpStatus" class="pill"></span></div>
+        <div class="muted" id="snpChains" style="margin-top:4px"></div></div>
+      <span class="sp"></span>
+      <div style="text-align:right"><div class="muted" style="font-size:11px;letter-spacing:.6px">EGYENLEG</div><div class="snp-bal" id="snpBal">–</div><div id="snpSub" class="muted"></div></div>
+    </div>
+    <div class="row" style="margin-top:10px"><button id="snpToggle">–</button><button id="snpCloseAll" class="danger">Mind eladása</button><span class="muted" id="snpErr" style="font-size:12px"></span></div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>Sniper pipeline (24 óra)</h2><div class="row muted" id="snpCounts" style="font-size:12px"></div><div class="pipe" id="snpPipe"></div></div>
+  <div class="card" style="margin-top:12px"><h2>Nyitott snipe-ok</h2><div id="snpOpen" class="snp-grid"></div><div id="snpNoOpen" class="muted">Nincs nyitott snipe.</div></div>
+  <div class="card" style="margin-top:12px"><h2>Kérdezd az AI-t a sniperről</h2>
+    <form class="chatin" id="snpAsk" style="margin-top:0"><textarea id="snpAskIn" placeholder="pl. Miért nem vett semmit az elmúlt órában? / Mi történt a PEPE snipe-pal?"></textarea><button class="primary" type="submit">Kérdés</button></form></div>
+  <div class="grid" style="margin-top:12px">
+    <div class="card"><h2>Friss jelöltek</h2><div id="snpCand" class="muted">–</div></div>
+    <div class="card"><h2>Tranzakciók</h2><div class="scroll"><table id="snpTx"></table></div><div id="snpNoTx" class="muted">Még nincs tranzakció.</div></div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>Lezárt snipe-ok</h2><div class="scroll"><table id="snpClosed"></table></div></div>
+  <div class="disclaimer" id="snpRules"></div>
+</section>
+
 <section id="t-log" class="hide"><div class="card"><div id="events"></div></div></section>
 </main>
 </div>
@@ -243,7 +278,7 @@ function setTab(t) {
   tab = t;
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
   document.querySelectorAll("main > section").forEach(s => s.classList.toggle("hide", s.id !== "t-" + t));
-  if (t === "market") loadMarket(); if (t === "scan") loadScan(); if (t === "decisions") loadDecisions(); if (t === "news") loadNews(); if (t === "chat") loadChat();
+  if (t === "sniper") loadSniper(); if (t === "market") loadMarket(); if (t === "scan") loadScan(); if (t === "decisions") loadDecisions(); if (t === "news") loadNews(); if (t === "chat") loadChat();
 }
 
 async function refresh() {
@@ -636,6 +671,67 @@ $("#chatForm").addEventListener("submit", async e => {
     addMsg("assistant", "Hiba: " + err.message + " (ha a válasz közben elkészül, magától megjelenik)");
   } finally { sending = false; $("#chatSend").disabled = false; refresh(); }
 });
+// ---------------------------------------------------------------- sniper
+const CH = {solana: "Solana", base: "Base", ethereum: "Ethereum", bsc: "BSC"};
+const usd = x => (x < 0 ? "−$" : "$") + Math.abs(x).toLocaleString("hu-HU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const mc = x => !x ? "–" : x >= 1e6 ? "$" + (x / 1e6).toFixed(2) + "M" : "$" + (x / 1e3).toFixed(1) + "K";
+const ago = ts => { const s = Math.max(0, Date.now() / 1000 - ts); return s < 90 ? Math.round(s) + " mp" : s < 5400 ? Math.round(s / 60) + " p" : Math.round(s / 3600) + " ó"; };
+let SN = null;
+async function loadSniper() {
+  try { SN = await api("/api/sniper"); } catch (e) { return; }
+  if (!SN.available) { $("#snpStatus").textContent = "kikapcsolva (SNIPER=off)"; return; }
+  const st = SN.stats;
+  $("#snpBal").textContent = usd(st.equity); $("#snpBal").className = "snp-bal " + (st.equity >= st.start ? "good" : "bad");
+  $("#snpSub").textContent = `${st.mult.toFixed(2)}× a kezdő ${usd(st.start)}-hoz · ${st.closed} kötés · ${st.wins}W/${st.losses}L` +
+    (st.profit_factor ? ` · PF ${st.profit_factor.toFixed(2)}` : "");
+  $("#snpStatus").textContent = SN.stopped ? "🛑 leállt" : SN.enabled ? "● fut" : "⏸ áll";
+  $("#snpStatus").className = "pill " + (SN.enabled ? "good" : "bad");
+  $("#snpToggle").textContent = SN.enabled ? "Sniper szüneteltetése" : "Sniper indítása";
+  $("#snpChains").textContent = SN.chains.map(c => CH[c] || c).join(" · ") + " · friss párok · papírpénz, külön számla" +
+    (SN.last_step ? ` · utolsó kör ${ago(SN.last_step)}` : "");
+  $("#snpErr").textContent = SN.stopped || SN.error || "";
+  $("#snpCounts").textContent = `ellenőrizve ${SN.counts.checked} · snipe ${SN.counts.sniped} · elutasítva ${SN.counts.rejected}`;
+  const stages = ["pair", "contract", "holders", "devlp", "buy", "sell"], last = (SN.candidates[0] || {}).stage;
+  $("#snpPipe").replaceChildren(...stages.map(s => el("div", {class: "st" + (s === last ? " hot" : "")}, el("b", {text: SN.stage_names[s]}),
+    el("div", {class: "n", text: SN.funnel[s].passed}), s === "buy" || s === "sell" ? el("div", {class: "r muted", text: s === "buy" ? "vétel" : "eladás"})
+      : el("div", {class: "r", text: SN.funnel[s].rejected ? "✗ " + SN.funnel[s].rejected : "\u00a0"}))));
+  $("#snpNoOpen").classList.toggle("hide", SN.open.length > 0);
+  $("#snpOpen").replaceChildren(...SN.open.map(p => el("div", {class: "snp-card"},
+    el("div", {class: "row"}, el("b", {}, p.url ? el("a", {href: p.url, target: "_blank", rel: "noopener", text: p.symbol}) : p.symbol),
+      el("span", {class: "pill", text: CH[p.chain] || p.chain}), el("span", {class: "sp"}), el("span", {class: "muted", text: ago(p.opened_at)})),
+    el("div", {class: "x " + (p.x >= 1 ? "good" : "bad"), text: (p.x >= 1 ? "+" : "") + ((p.x - 1) * 100).toFixed(1) + "%"}),
+    el("div", {class: "muted", text: `piaci érték ${mc(p.entry_fdv)} → ${mc(p.fdv)}`}),
+    el("div", {class: "muted", text: `bekerülés ${usd(p.cost_usd)} · most ${usd(p.value)}${p.tp1_done ? " · fele eladva" : ""}`}),
+    el("div", {class: p.pnl >= 0 ? "good" : "bad", text: "eredmény " + usd(p.pnl)}))));
+  $("#snpCand").replaceChildren(...SN.candidates.slice(0, 20).map(c => {
+    const idx = stages.indexOf(c.stage);
+    const chips = stages.slice(0, 5).map((s, i) => el("span", {class: "chk " + (i < idx || (i === idx && c.ok) ? "good" : i === idx ? "bad" : "muted"),
+      title: SN.stage_names[s], text: i < idx || (i === idx && c.ok) ? "✓" : i === idx ? "✗" : "·"}));
+    return el("div", {class: "item"}, el("div", {class: "row"}, el("b", {text: c.symbol || "?"}), el("span", {class: "pill", text: CH[c.chain] || c.chain}),
+      ...chips, el("span", {class: "sp"}), el("span", {class: "muted", text: ago(c.ts)})), el("div", {class: "muted", style: "font-size:12px", text: c.reason}));
+  }));
+  $("#snpNoTx").classList.toggle("hide", SN.tx.length > 0);
+  $("#snpTx").replaceChildren(...(SN.tx.length ? [el("tr", {}, ...["Idő", "Típus", "Token", "USD", "Piaci érték", "Ok"].map(h => el("th", {text: h})))] : []),
+    ...SN.tx.map(t => el("tr", {}, el("td", {text: ago(t.ts)}), el("td", {class: t.side === "BUY" ? "good" : "bad", text: t.side === "BUY" ? "VÉTEL" : "ELADÁS"}),
+      el("td", {text: `${t.symbol} (${CH[t.chain] || t.chain})`}), el("td", {text: usd(t.usd)}), el("td", {text: mc(t.fdv)}),
+      el("td", {class: "muted", style: "font-size:12px", text: (t.reason || "").slice(0, 60)}))));
+  $("#snpClosed").replaceChildren(...(SN.closed.length ? [el("tr", {}, ...["Zárva", "Token", "Be", "Ki", "Eredmény", "Ok"].map(h => el("th", {text: h})))] : []),
+    ...SN.closed.map(c => el("tr", {}, el("td", {text: tm(c.closed_at)}), el("td", {text: `${c.symbol} (${CH[c.chain] || c.chain})`}),
+      el("td", {text: usd(c.cost_usd)}), el("td", {text: usd(c.proceeds_usd)}), el("td", {class: c.pnl >= 0 ? "good" : "bad", text: usd(c.pnl)}),
+      el("td", {class: "muted", style: "font-size:12px", text: (c.reason || "").slice(0, 80)}))));
+  $("#snpRules").textContent = "Szabályok: " + SN.rules + " Papírpénz: a valóságban a MEV-botok, a késés és a rug pullok miatt az eredmény rosszabb lehet.";
+}
+$("#snpToggle").addEventListener("click", async () => { try { await post("/api/sniper/toggle"); loadSniper(); } catch (e) { toast(e.message); } });
+$("#snpCloseAll").addEventListener("click", async () => {
+  if (!confirm("Minden nyitott snipe eladása most?")) return;
+  try { const r = await post("/api/sniper/close_all"); toast(`${r.closed} snipe eladva`); loadSniper(); } catch (e) { toast(e.message); }
+});
+$("#snpAsk").addEventListener("submit", e => {
+  e.preventDefault(); const q = $("#snpAskIn").value.trim(); if (!q) return;
+  $("#snpAskIn").value = ""; setTab("chat"); $("#chatIn").value = "[Sniper] " + q; $("#chatForm").requestSubmit();
+});
+$("#snpAskIn").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#snpAsk").requestSubmit(); } });
+
 $("#chatIn").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chatForm").requestSubmit(); } });
 
 async function pollEvents() {
@@ -669,7 +765,8 @@ async function boot() {
   await refresh(); await pollEvents();
   timers.forEach(clearInterval);
   timers = [setInterval(() => { if (!document.hidden) refresh(); }, 5000), setInterval(() => { if (!document.hidden) pollEvents(); }, 5000),
-    setInterval(() => { if (!document.hidden && tab === "market") loadMarket(); }, 30000)];
+    setInterval(() => { if (!document.hidden && tab === "market") loadMarket(); }, 30000),
+    setInterval(() => { if (!document.hidden && tab === "sniper") loadSniper(); }, 5000)];
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").then(r => r.update()).catch(() => {});
 

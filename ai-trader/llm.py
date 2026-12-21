@@ -47,6 +47,8 @@ ESSENTIAL = {"decision", "chat"}
 GEMINI_BACKGROUND_CALLS = 6
 
 
+FREE_PROVIDERS = ("gemini", "pollinations", "freepool")  # ingyenes szolgáltatók: nincs költség, a chat nem vár a közös szünetre
+
 class LLMError(Exception):
     """Nem átmeneti hiba (hibás kérés, csonka válasz). Újrapróbálás nem segít."""
 
@@ -139,7 +141,7 @@ class LLM:
             return False, self.disabled_reason
         # A chat Gemininél nem vár a közös szünetre: a kliens modellenként tudja, melyik pihen, és ha mind pihen,
         # azonnal (hívás nélkül) jelez. Így amint bármelyik modell újra elérhető, a chat azonnal AI-val válaszol.
-        chat_free = purpose == "chat" and self.provider in ("gemini", "pollinations")
+        chat_free = purpose == "chat" and self.provider in FREE_PROVIDERS
         if time.time() < self.cooldown_until and not chat_free:
             return False, f"az AI pihen még {int(self.cooldown_until - time.time())} mp-ig ({self.last_error})"
         if self.provider == "gemini" and purpose not in ESSENTIAL:
@@ -216,7 +218,7 @@ class LLM:
                     raise LLMUnavailable("nem érem el a Claude-ot (hálózat)") from e
 
                 served = getattr(resp, "model", model) or model
-                cost, u = estimate_cost(served, resp.usage, free=self.provider in ("gemini", "pollinations"))
+                cost, u = estimate_cost(served, resp.usage, free=self.provider in FREE_PROVIDERS)
                 total_cost += cost
                 self.store.add_usage(purpose, served, u["input"], u["output"], u["cache_read"], u["cache_write"],
                                      u["web_searches"], cost)

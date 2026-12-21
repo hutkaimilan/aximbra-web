@@ -253,6 +253,13 @@ class Settings:
     chat_ai_url: str = "https://text.pollinations.ai/openai"
     chat_ai_model: str = "openai"
     chat_ai_key: str = ""
+    # memecoin-sniper: papírpénz, külön számla (a fő bot számaitól elkülönítve)
+    sniper: bool = True
+    sniper_start_usd: float = 1000.0
+    sniper_size_usd: float = 50.0
+    sniper_max_open: int = 5
+    sniper_seconds: int = 30
+    sniper_chains: tuple = ("solana", "base", "ethereum", "bsc")
     # --- risk_limits.json (kemény limitek; az LLM nem írhatja felül) ---
     allowed_symbols: list[str] = field(default_factory=list)   # üres = nincs szűkítés
     max_trades_per_day: int = 0                                 # 0 = nincs korlát
@@ -469,6 +476,13 @@ def load_settings() -> Settings:
         app_password=_str("APP_PASSWORD"),
         app_auth=_bool("APP_AUTH", False),
         chat_ai=_bool("CHAT_AI", True),
+        sniper=_bool("SNIPER", True),
+        sniper_start_usd=_num("SNIPER_START_USD", 1000.0, 100.0, 1_000_000.0),
+        sniper_size_usd=_num("SNIPER_SIZE_USD", 50.0, 5.0, 100_000.0),
+        sniper_max_open=_int("SNIPER_MAX_OPEN", 5, 1, 30),
+        sniper_seconds=_int("SNIPER_SECONDS", 30, 15, 600),
+        sniper_chains=tuple(c.strip() for c in _str("SNIPER_CHAINS", "solana,base,ethereum,bsc").split(",")
+                            if c.strip() in ("solana", "base", "ethereum", "bsc")) or ("solana",),
         take_profit_r=_num("TAKE_PROFIT_R", 20.0, 1.0, 100.0),
         breakeven_atr=_num("BREAKEVEN_ATR", _num("TRAIL_ATR", 4.0, 0.5, 10), 0.5, 20),
         chat_ai_url=_str("CHAT_AI_URL", "https://text.pollinations.ai/openai"),

@@ -129,7 +129,8 @@ def test_gemini_not_in_chat_chain_and_analysis_runs_in_background(settings, monk
     s = load_settings()
     comps = build(s, market=FakeMarket(s.symbols))
     chat = comps[5]
-    assert [l.provider for l, _ in chat.chain] == ["pollinations"]  # a Gemini-keret a döntéseké
+    assert [l.provider for l, _ in chat.chain] == ["freepool"]  # a Gemini-keret a döntéseké
+    assert chat.engine.brain.fallback is chat.chain[0][0]  # az AI-szűrő tartaléka is a készlet
 
     async def go():
         r = await chat._run("run_analysis", {}, [])
