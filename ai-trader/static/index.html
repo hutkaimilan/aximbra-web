@@ -288,7 +288,7 @@ body.chatmode .hero{display:none}
     <div class="grid two">
       <div class="card">
         <h3>TŐKEGÖRBE <span class="sp"></span><span class="chip" id="curveRange">30 NAP</span></h3>
-        <div style="height:170px;position:relative"><canvas id="curve"></canvas></div>
+        <div style="height:170px;position:relative" id="curveBox"><canvas id="curve" style="position:absolute;inset:0;width:100%;height:100%"></canvas></div>
         <div class="kpis" style="margin-top:14px">
           <div class="kpi"><div class="k">REALIZÁLT</div><div class="v" id="kReal">—</div></div>
           <div class="kpi"><div class="k">NYERÉSI ARÁNY</div><div class="v" id="kWin">—</div></div>
@@ -572,7 +572,7 @@ $("#btnAnalyze").addEventListener("click", () => act("/api/analyze", "Elemzés e
 // ---------------------------------------------------------- tőkegörbe
 function drawCurve() {
   const cv = $("#curve"); if (!S || !cv.offsetParent) return;
-  const pts = S.equity_curve || []; const r = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight || 170;
+  const pts = S.equity_curve || []; const r = devicePixelRatio || 1, box = $("#curveBox"), W = box.clientWidth, H = box.clientHeight || 170;
   cv.width = W * r; cv.height = H * r; const g = cv.getContext("2d"); g.scale(r, r); g.clearRect(0, 0, W, H);
   if (pts.length < 2) { g.fillStyle = "#4d5b75"; g.font = "12px JetBrains Mono"; g.fillText("Még kevés adat a görbéhez", 8, 20); return; }
   const ys = pts.map(p => p[1]), start = (S.stats || {}).start_equity || ys[0];
