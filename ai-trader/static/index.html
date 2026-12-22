@@ -531,7 +531,7 @@ async function loadState() {
   $("#paper").className = "chip " + (S.trading_mode === "live" ? "r" : "c");
   const ab = S.ai_budget || {};
   $("#aiName").textContent = "// AI: " + ({anthropic: "Claude", gemini: "Gemini", freepool: "ingyenes készlet", pollinations: "ingyenes"}[ab.provider] || ab.provider || "—")
-    + (ab.enabled === false ? " (ki)" : "");
+    + (ab.enabled === false ? (/kulcs/i.test(ab.disabled_reason || "") ? " (nincs kulcs)" : " (ki)") : "");
   // tőke
   const eq = S.equity, start = (S.stats || {}).start_equity || 10000;
   const e = $("#eq"); const whole = Math.trunc(eq), cents = Math.abs(eq - whole).toFixed(2).slice(1);
