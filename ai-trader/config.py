@@ -380,7 +380,7 @@ def apply_risk_limits(s: "Settings", path: str) -> "Settings":
             demo_min_trades=int(de.get("min_closed_trades") or 30),
             demo_max_drawdown=pct((de.get("go_live_only_if") or {}).get("max_drawdown_pct_below"), 0.15),
             limits_version=str(L.get("version", "")),
-            allow_short=False,  # 1x, spot: short nincs
+            allow_short=s.allow_short and not s.is_live,  # élesben 1x spot: short nincs; papíron ALLOW_SHORT-tal szabad
         )
         if tfs and not os.environ.get("DECISION_TIMEFRAME"):
             updates["decision_tf"] = tfs[0]
