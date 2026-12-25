@@ -82,6 +82,18 @@ def log_returns(c: np.ndarray) -> np.ndarray:
     return r
 
 
+def correlation(a: list[list[float]], b: list[list[float]], n: int = 60, bucket_ms: int = 86_400_000) -> float | None:
+    """Két gyertyasor utolsó n közös hozamának korrelációja (naponta illesztve); None, ha kevés a közös adat."""
+    pa, pb = ({int(r[0] // bucket_ms): r[4] for r in rows} for rows in (a, b))
+    days = sorted(set(pa) & set(pb))[-(n + 1):]
+    if len(days) < 30:
+        return None
+    x, y = (np.diff(np.log([p[d] for d in days])) for p in (pa, pb))
+    if x.std() == 0 or y.std() == 0:
+        return None
+    return float(np.corrcoef(x, y)[0, 1])
+
+
 def pivots(h: np.ndarray, l: np.ndarray, w: int = 3, lookback: int = 150) -> tuple[list[float], list[float]]:
     """Fraktál-csúcsok és -aljak: egyszerű ellenállás- és támaszszintek."""
     highs, lows = [], []

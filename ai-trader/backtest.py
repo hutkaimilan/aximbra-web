@@ -26,7 +26,7 @@ FC_BARS = 3000  # az előrejelző tanulóablaka (egyezik az engine HISTORY_BARS 
 def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25, fee: float = 0.001,
              slip: float = 0.0005, trail_atr: float = 2.5, retrain_every: int = 24,
              daily_rows: list[list[float]] | None = None, start_at: int | None = None,
-             tp_mult: float = 2.5, breakeven_atr: float = 1.5) -> dict:
+             tp_mult: float = 2.5, breakeven_atr: float = 1.5, stop_atr: float = 4.0) -> dict:
     fc_model = make_forecaster()
     equity, cash = 10_000.0, 10_000.0
     pos = None
@@ -64,7 +64,7 @@ def simulate(rows: list[list[float]], risk: float = 0.01, max_pos: float = 0.25,
             cut = [r for r in daily_rows if r[0] + 86_400_000 <= rows[i][0] + 1]  # csak lezárt napi gyertyák (nincs előretekintés)
             if len(cut) >= 60:
                 daily = analyze(cut[-250:])
-        d = rule_decision("X", tf, fc, {"side": "long"} if pos else None, daily, tp_mult)
+        d = rule_decision("X", tf, fc, {"side": "long"} if pos else None, daily, tp_mult, stop_atr)
         nxt_open = rows[i + 1][1]
         if pos and d["action"] == "CLOSE":
             px = nxt_open * (1 - slip)

@@ -160,3 +160,10 @@ def test_live_router_supports(tmp_path):
     ok, why = r.supports("BTC/USDT")
     assert not ok and "nincs bróker" in why or "Alpaca" in why
     assert PaperBroker(Store(str(tmp_path / "p.db")), 1000, 0.001, 0).supports("GC=F")[0]
+
+
+def test_entry_ready_breakouts_come_first():
+    row = lambda s, brk, up, rsi=60: {"symbol": s, "kind": "stock", "breakout": brk, "breakdown": False, "trend_up": up, "rsi": rsi,
+                                      "bias": "long", "unusual_z": 0, "news": None}
+    ranked = [row("HOT", True, True, 88), row("IDLE", False, True), row("READY", True, True)]
+    assert pick_focus(ranked, ["PIN"], 3)[0] == ["PIN", "READY", "HOT"]

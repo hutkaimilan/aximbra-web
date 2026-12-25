@@ -28,14 +28,14 @@ from brain import Brain, load_knowledge
 from broker import BrokerError, BrokerUnknown, Fill, NothingToSell
 from config import TIMEFRAME_SECONDS, Settings
 from forecast import make_forecaster
-from indicators import analyze
+from indicators import analyze, correlation
 from market import Market, MarketError
 from news import NewsWatcher
 from notify import Notifier
 from risk import ENTRY, MarketInfo, Portfolio, RiskGate, Verdict
 from search import WebResearcher
 from autonomy import Autonomy, Playbook
-from scanner import run_scan
+from scanner import SCAN_SLOTS, run_scan
 from sentinel import assess
 from store import Store
 from universe import Universe, fetch_listed, normalize
@@ -75,7 +75,7 @@ class Engine:
         self.researcher = researcher or WebResearcher(store, llm, s.model_chat, s.web_search_tool, lambda: self.focus)
         self.brain = brain or Brain(llm, s.model_decision, s.effort_decision, mode=s.decision_mode,
                                     knowledge=load_knowledge(), veto_on_error=s.llm_veto_on_error,
-                                    decision_tf=s.decision_tf, tp_r=s.take_profit_r)
+                                    decision_tf=s.decision_tf, tp_r=s.take_profit_r, stop_atr=s.stop_atr)
         self.playbook = Playbook(store, s)
         self.risk = RiskGate(s, overrides=self.playbook.values)
         self.autonomy = Autonomy(self)
@@ -98,6 +98,7 @@ class Engine:
         self._decision_lock = asyncio.Lock()
         self._trigger_event = asyncio.Event()
         self._triggers: list[dict] = []
+        self._await_open: set[str] = set()  # belépési jel zárt piacon: nyitáskor soron kívül döntünk
         self._last_decision_ts = 0.0
         self._next_check_ts = 0.0
         self._last_alert: dict[tuple[str, str], tuple[float, str]] = {}
@@ -139,7 +140,7 @@ class Engine:
         for x in self.always_focus() + list(wanted):
             if x not in new and self.universe.get(x) is not None:
                 new.append(x)
-        limit = self.playbook.get("focus_size") + 6
+        limit = max(self.playbook.get("focus_size") + 6, len(self.always_focus()) + SCAN_SLOTS)
         held = {p["symbol"] for p in self.store.open_positions()}
         new = [x for x in new if x in held][:limit] + [x for x in new if x not in held]
         new = new[:max(limit, len(held))]
@@ -277,6 +278,10 @@ class Engine:
         a = (self.analysis.get(symbol) or {}).get("tf") or {}
         return MarketInfo(price=p.get("last") or 0.0, price_ts=p.get("ts") or 0.0, atr=a.get("atr"),
                           min_notional=self.min_notional.get(symbol, 10.0))
+
+    def _market_closed(self, symbol: str) -> bool:
+        """Nincs friss árfolyam: ugyanaz a határ, amelynél a kockázati kapu elutasítaná a nyitást."""
+        return time.time() - ((self.prices.get(symbol) or {}).get("ts") or 0.0) > 300
 
     def notify(self, text: str, urgent: bool = False, key: str | None = None, min_gap_s: float = 0) -> None:
         """Értesítés háttérben: a hálózati késés ne tartsa fel a kereskedési zárat."""
@@ -477,6 +482,10 @@ class Engine:
             self.sentinel_state[sym] = {**stats, "alert": alert.__dict__ if alert else None, "ts": time.time()}
             if alert:
                 await self._on_alert(sym, alert)
+        opened = sorted(s for s in self._await_open if not self._market_closed(s))
+        if opened:
+            self._await_open.difference_update(opened)
+            self.trigger("open", True, None, "kinyitott a piac, jelre váró papírok: " + ", ".join(opened))
         n = self.store.expire_proposals()
         if n:
             self.store.event("info", "proposal", f"{n} jóvá nem hagyott javaslat lejárt")
@@ -613,14 +622,13 @@ class Engine:
         if against:
             price = self.price(sym) or pos["entry_price"]
             atr = ((self.analysis.get(sym) or {}).get("tf") or {}).get("atr") or price * 0.01
-            if alert.severity == "severe":
+            # Csak valódi összeomlásnál lépünk ki soron kívül: ha a 15 perces mozgás a döntési idősík ATR-jének
+            # emergency_atr-szorosa. A percadatból számolt szigma egy nyugodt papírnál 0,6%-ra is riaszt, és az erre
+            # adott stopszűkítés/kilépés a napi trendek nyerőit vágta le (visszateszt 2019–26: +13%/év helyett +5%).
+            # A kisebb mozgás ellen a 20 mp-enként ellenőrzött sima és követő stop véd.
+            move = abs(alert.drop15 if alert.kind == "crash" else alert.rise15) * price
+            if alert.severity == "severe" and move >= self.s.emergency_atr * atr:
                 await self.submit({"symbol": sym, "action": "CLOSE", "thesis": f"vészkiszállás: {alert.message}"}, "sentinel")
-            else:
-                tight = price - 1.0 * atr if pos["side"] == "long" else price + 1.0 * atr
-                tighter = tight > (pos["stop"] or 0) if pos["side"] == "long" else tight < (pos["stop"] or float("inf"))
-                if tighter:
-                    await self.submit({"symbol": sym, "action": "ADJUST", "stop_loss": tight,
-                                       "thesis": f"stop szigorítása villámriasztás miatt: {alert.message}"}, "sentinel")
         if not repeat:
             self.trigger(alert.kind, True, sym, alert.message)
 
@@ -683,8 +691,10 @@ class Engine:
     async def _scan_step(self, force_full: bool = False) -> None:
         has_listed = any(it.get("tier") == "listed" for it in self.universe.items.values())
         full = has_listed and (force_full or time.time() - self._last_full_scan >= self.s.scan_full_hours * 3600)
+        # a szabálymag csak longot nyit: shortjelölt ne vigyen el fókuszhelyet (ALLOW_SHORT a kézi és AI-döntésekre szól)
+        shorts = self.s.allow_short and self.s.decision_mode == "ai"
         res = await run_scan(self.market, self.universe, self.news.mentions(12), self.always_focus(),
-                             self.playbook.get("focus_size"), self.s.allow_short, full=full)
+                             self.playbook.get("focus_size"), shorts, full=full)
         if full and not res.get("partial"):
             self._last_full_scan = time.time()
             self.store.set("last_full_scan", self._last_full_scan)
@@ -854,7 +864,10 @@ class Engine:
                 self.store.add_lesson(lesson)
             acts = [d for d in data["decisions"] if d["action"] != "HOLD"]
             label = {"ai": "AI", "filter": "szabálymag + AI-szűrő"}.get(meta["source"], "szabályalapú")
-            for v in meta.get("verdicts", []):
+            no_ai = meta["source"] == "filter" and not meta.get("ai_configured", True)
+            if no_ai:
+                label = "szabálymag (AI-szűrő nélkül)"
+            for v in ([] if no_ai else meta.get("verdicts", [])):
                 word = {"ENGED": "engedte", "CSOKKENT": f"csökkentette ({v['reduce_pct']:.0f}%)", "VETO": "megvétózta"}[v["verdict"]]
                 self.store.event("info", "filter", f"{v['symbol']}: az AI-szűrő {word} — {v['reason']}", v["symbol"])
             summary = ", ".join(f"{d['symbol']} {ACTION_HU[d['action']]}" for d in acts) or "minden piacon tartás"
@@ -862,11 +875,30 @@ class Engine:
                              {"decision_id": did, "note": meta["note"], "cost_usd": round(meta["cost_usd"], 4)})
             results = []
             for d in acts:
+                if meta["source"] != "ai" and d["action"] in ENTRY and self._market_closed(d["symbol"]):
+                    self._await_open.add(d["symbol"])  # nyitáskor azonnal új döntési kör indul (_sentinel_step)
+                    results.append({"id": None, "status": "waiting", "reason": f"{d['symbol']}: zárt piac, nyitáskor újra döntök"})
+                    continue
                 results.append(await self.submit(d, "ai" if meta["source"] == "ai" else "rules", decision_id=did))
             return {"decision_id": did, "source": meta["source"], "market_view": data["market_view"],
                     "decisions": data["decisions"], "results": results, "note": meta["note"]}
 
     # =============================================================================== javaslat → végrehajtás
+    def _correlated_with(self, sym: str, side: str, positions: list[dict]) -> str | None:
+        """Azonos irányú, szinte együtt mozgó nyitott pozíció: ugyanarra a kockázatra dupla méret lenne."""
+        tf = self.s.decision_tf
+        mine = self.candles.get((sym, tf))
+        if self.s.max_correlation >= 1 or not mine:
+            return None
+        for pos in positions:
+            other = self.candles.get((pos["symbol"], tf))
+            if pos["symbol"] == sym or pos["side"] != side or not other:
+                continue
+            c = correlation(mine, other, bucket_ms=max(TIMEFRAME_SECONDS[tf], 1) * 1000)
+            if c is not None and c > self.s.max_correlation:
+                return f"{sym}: szinte együtt mozog a nyitott {pos['symbol']} pozícióval (korreláció {c:.2f}); dupla kockázat lenne"
+        return None
+
     async def evaluate(self, p: dict, source: str):
         pf = await self.portfolio(fresh_cash=True)
         action = p.get("action")
@@ -874,6 +906,10 @@ class Engine:
             why = self.tradable_reason(p.get("symbol", ""))
             if why:
                 return Verdict(False, why)
+            if source in ("ai", "rules"):
+                twin = self._correlated_with(p.get("symbol", ""), "long" if action == "OPEN_LONG" else "short", pf.positions)
+                if twin:
+                    return Verdict(False, twin)
             last = self.store.last_closed(p.get("symbol", ""))
             loss_ts = last["closed_at"] if last and (last["pnl"] or 0) < 0 else None
             return self.risk.check_entry(p, pf, self.market_info(p.get("symbol", "")), "ai" if source in ("ai", "rules") else source,

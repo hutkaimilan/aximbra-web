@@ -14,6 +14,12 @@ import time
 import numpy as np
 
 KIND_CAP = {"stock": 9, "etf": 3, "future": 3, "forex": 2, "crypto": 3}
+SCAN_SLOTS = 12  # ennyi hely mindig a szkenner friss jelöltjeié, bármennyi a kitűzött / figyelt instrumentum
+
+
+def entry_ready(r: dict) -> bool:
+    """Közel áll a szabálymag belépéséhez: 20 napos kitörés emelkedő trendben, nem túlvetten (a pontos jelet a brain adja)."""
+    return bool(r.get("breakout") and r.get("trend_up") and (r.get("rsi") or 50) < 80)
 
 
 def _ret(c: np.ndarray, n: int) -> float | None:
@@ -94,7 +100,8 @@ def pick_focus(ranked: list[dict], always: list[str], size: int) -> tuple[list[s
             focus.append(s)
             why.setdefault(s, "kitűzött / nyitott pozíció")
     per_kind: dict[str, int] = {}
-    for r in ranked:
+    # előbb a belépésre kész kitörések, aztán a többi; a sorrenden belül marad a pontszám szerinti rang
+    for r in sorted(ranked, key=lambda x: not entry_ready(x)):
         if len(focus) >= size:
             break
         if r["symbol"] in focus or not r.get("tradable", True):
@@ -175,7 +182,7 @@ async def run_scan(market, universe, news_by_symbol: dict[str, dict], always: li
         liq = await market.liquidity(cand)
         illiquid = {c for c in cand if liq.get(c, 0) < min_dollar_volume}
         ranked = [r for r in ranked if r["symbol"] not in illiquid]
-    focus, why = pick_focus(ranked, always, focus_size)
+    focus, why = pick_focus(ranked, always, max(focus_size, len(dict.fromkeys(always)) + SCAN_SLOTS))
     compact = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items() if k not in ("tradable",)}
                for r in ranked[:60]]
     return {"ts": time.time(), "seconds": round(time.time() - t0, 1), "scanned": len(rows), "universe": len(symbols),

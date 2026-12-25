@@ -48,8 +48,8 @@ def build(s: Settings, store: Store | None = None, llm_client=None, market: Mark
         return dt.datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
     # A kereskedési döntéseket (és a hírek értékelését) KIZÁRÓLAG Claude hozza: a Gemini semmilyen döntésben nem
-    # vesz részt. Claude-kulcs (ANTHROPIC_API_KEY) nélkül nincs AI-döntés: a szabálymag jeleit a biztonsági vétó
-    # tartja vissza, a nyitott pozíciókat a stopok védik.
+    # vesz részt. Claude-kulcs (ANTHROPIC_API_KEY) nélkül nincs AI-szűrő: a visszatesztelt szabálymag dönt, a
+    # kockázati kapu limitjei között. Ha van kulcs, de a hívás hibázik, a biztonsági vétó él.
     llm = LLM(store, s.ai_enabled, s.ai_daily_budget_usd, day_start, fallbacks=s.claude_fallbacks, client=llm_client)
     if market is None:
         crypto = None

@@ -269,6 +269,9 @@ class Settings:
     alpaca_paper: bool = True
     # kilépés: fix célár helyett követő stop (a visszateszt szerint a nyerők futni hagyása hozza a profitot)
     take_profit_r: float = 20.0   # a célár a kockázat ennyiszerese: 20R = gyakorlatilag nincs fix cél
+    max_correlation: float = 0.8  # ennél jobban együtt mozgó papírból nem nyit másodikat (pl. V + MA); 1 = kikapcsolva
+    stop_atr: float = 4.0         # kezdő stop távolsága a szabálymag belépéseinél (ATR)
+    emergency_atr: float = 2.0    # riasztásra csak ekkora (napi ATR-ben mért) ellenirányú mozgásnál van vészkiszállás
     breakeven_atr: float = 4.0    # ennyi ATR nyereségnél kerül a stop nullszaldóra
     # a chat külön AI-ja (alapból kulcs nélküli, ingyenes, OpenAI-kompatibilis végpont), hogy a Gemini-keret a döntéseké maradjon
     chat_ai: bool = True
@@ -506,6 +509,9 @@ def load_settings() -> Settings:
         sniper_chains=tuple(c.strip() for c in _str("SNIPER_CHAINS", "solana,base,ethereum,bsc").split(",")
                             if c.strip() in ("solana", "base", "ethereum", "bsc")) or ("solana",),
         take_profit_r=_num("TAKE_PROFIT_R", 20.0, 1.0, 100.0),
+        max_correlation=_num("MAX_CORRELATION", 0.8, 0.3, 1.0),
+        stop_atr=_num("STOP_ATR", 4.0, 1.0, 5.0),
+        emergency_atr=_num("EMERGENCY_ATR", 2.0, 0.1, 10.0),
         breakeven_atr=_num("BREAKEVEN_ATR", _num("TRAIL_ATR", 4.0, 0.5, 10), 0.5, 20),
         chat_ai_url=_str("CHAT_AI_URL", "https://text.pollinations.ai/openai"),
         chat_ai_model=_str("CHAT_AI_MODEL", "openai-fast"),

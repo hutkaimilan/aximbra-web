@@ -177,7 +177,7 @@ def _hold(sym: str, why: str) -> dict:
 
 
 def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | None, daily: dict | None = None,
-                  tp_r: float = 2.5) -> dict:
+                  tp_r: float = 2.5, stop_atr: float = 4.0) -> dict:
     """Szabálymag (és a visszateszt alapja): trendkövetés — kitörés emelkedő trendben, napi trendszűrővel,
     előrejelző-szűrővel. A time-series momentum a legjobban igazolt, botba önthető előny (Moskowitz–Ooi–Pedersen)."""
     if not tf:
@@ -206,10 +206,10 @@ def rule_decision(sym: str, tf: dict | None, fc: dict | None, position: dict | N
     trigger = tf["breakout_up"] or (tf.get("squeeze") and tf.get("volume_surge"))
     fc_ok = (not usable(up)) or up.get("p", 0) >= up.get("base_rate", 0.5) + 0.03
     if trend_ok and trigger and fc_ok and not crash_hot and (tf.get("rsi") or 50) < 78:
-        stop = price - 2 * atr
-        sup = tf.get("support") or []
-        if sup and 0.8 * atr <= price - (sup[0] - 0.2 * atr) <= 3 * atr:
-            stop = sup[0] - 0.2 * atr  # a legközelebbi támasz alá
+        # Tág kezdő stop, ugyanakkora, mint a követő stop távolsága. A 2×ATR / közeli támasz alatti stopot a napi zaj
+        # kiverte: 2011–2026-os visszateszten 4×ATR-rel a nyerő arány 34% → 45%, a visszaesés kisebb. A kockázat
+        # kötésenként nem nő, mert a méret a stop távolságából számolódik.
+        stop = max(price - stop_atr * atr, price * 0.5)
         d = _hold(sym, "emelkedő trendben kitörés" + (", az előrejelző is megerősíti" if usable(up) else ""))
         d.update({"action": "OPEN_LONG", "confidence": 0.65, "stop_loss": stop,
                   "take_profit": price + tp_r * (price - stop), "horizon_hours": 24})
@@ -250,9 +250,9 @@ def load_knowledge(path: str | None = None) -> str:
 
 class Brain:
     def __init__(self, llm: LLM, model: str, effort: str, mode: str = "ai", knowledge: str = "", veto_on_error: bool = True,
-                 decision_tf: str = "4h", tp_r: float = 2.5):
+                 decision_tf: str = "4h", tp_r: float = 2.5, stop_atr: float = 4.0):
         self.llm, self.model, self.effort = llm, model, effort
-        self.decision_tf, self.tp_r = decision_tf, tp_r
+        self.decision_tf, self.tp_r, self.stop_atr = decision_tf, tp_r, stop_atr
         self.mode, self.knowledge, self.veto_on_error = mode, knowledge, veto_on_error
         # tartalék AI (az ingyenes AI-készlet): ha a fő AI keretre fut vagy hibázik, ez ítél, hogy ne a hiba vétózzon
         self.fallback: LLM | None = None
@@ -276,16 +276,21 @@ class Brain:
         return self.rules(context, why, symbols), {"source": "rules", "model": None, "cost_usd": 0.0, "note": why}
 
     async def _filtered(self, context: dict, symbols: list[str]) -> tuple[dict, dict]:
-        """Szabálymag jelez → az AI csak engedhet, csökkenthet vagy vétózhat (soha nem nyit, nem növel)."""
+        """Szabálymag jelez → az AI csak engedhet, csökkenthet vagy vétózhat (soha nem nyit, nem növel).
+
+        Két külön eset: ha nincs beállítva AI (nincs kulcs), nincs mit megkérdezni, és a visszatesztelt szabálymag dönt;
+        ha van AI, de hibázik vagy elfogyott a kerete, a biztonsági vétó marad (veto_on_error)."""
         data = self.rules(context, "szabálymag", symbols)
         entries = [d for d in data["decisions"] if d["action"] in ("OPEN_LONG", "OPEN_SHORT")]
         meta = {"source": "filter", "model": None, "cost_usd": 0.0, "note": "", "verdicts": []}
         data["market_view"] = f"Szabálymag (trendkövetés, {self.decision_tf} jel, napi trendszűrő)" + (
-            f": {len(entries)} belépési jel, AI-szűrőn át." if entries else ": nincs belépési jel.")
+            f": {len(entries)} belépési jel." if entries else ": nincs belépési jel.")
         if not entries:
             return data, meta
         verdicts: dict[str, dict] = {}
         why = ""
+        configured = any(getattr(x, "enabled", True) for x in (self.llm, self.fallback) if x is not None)
+        meta["ai_configured"] = configured
         chain = [(self.llm, self.model)] + ([(self.fallback, "auto")] if self.fallback is not None else [])
         for llm_i, model_i in chain:
             if verdicts:
@@ -324,8 +329,10 @@ class Brain:
                 log.warning("AI-szűrő (%s) nem ítélt: %s", name, e)
         for d in entries:
             v = verdicts.get(d["symbol"])
-            if v is None:  # nincs ítélet (hiba, időtúllépés, kihagyott jel)
-                if self.veto_on_error:
+            if v is None:  # nincs ítélet (nincs AI, hiba, időtúllépés, kihagyott jel)
+                if not configured:
+                    v = {"verdict": "ENGED", "reduce_pct": 0.0, "reason": "nincs AI-kulcs; a szabálymag dönt"}
+                elif self.veto_on_error:
                     v = {"verdict": "VETO", "reduce_pct": 100.0, "reason": f"az AI-szűrő nem ítélt ({why or 'nincs válasz'}): biztonsági vétó"}
                 else:
                     v = {"verdict": "ENGED", "reduce_pct": 0.0, "reason": "az AI-szűrő nem ítélt; a szabálymag jele változatlan"}
@@ -337,7 +344,7 @@ class Brain:
                 d["size_scale"] = round(1 - v["reduce_pct"] / 100.0, 3)
                 d["thesis"] = f"{d['thesis']} · AI: méret −{v['reduce_pct']:.0f}% ({v['reason']})"
             else:
-                d["thesis"] = f"{d['thesis']} · AI: engedve ({v['reason']})"
+                d["thesis"] = f"{d['thesis']} · {'AI: engedve' if configured else 'szűrő nélkül'} ({v['reason']})"
         meta["note"] = why if not verdicts else ""
         return data, meta
 
@@ -348,6 +355,7 @@ class Brain:
             m = context.get("markets", {}).get(sym, {})
             # napi trendszűrő: napi döntési idősíknál maga a döntési idősík a napi
             daily = (m.get("context") or {}).get("1d") or (m.get("tf") if self.decision_tf == "1d" else None)
-            decisions.append(rule_decision(sym, m.get("tf"), m.get("forecast"), positions.get(sym), daily, self.tp_r))
+            decisions.append(rule_decision(sym, m.get("tf"), m.get("forecast"), positions.get(sym), daily, self.tp_r,
+                                           self.stop_atr))
         return {"market_view": f"Szabályalapú döntés ({why}).", "risk_regime": "normal",
                 "decisions": decisions, "lessons": [], "focus_requests": [], "generated_at": time.time()}

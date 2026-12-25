@@ -166,13 +166,17 @@ class Autonomy:
 
     # --- saját figyelőlista ------------------------------------------------------------------
     def ai_watch(self) -> dict[str, dict]:
-        return self.e.store.get("ai_watch", {}) or {}
+        """Az AI jelöltjei, a lejártak nélkül. A lejárat olvasáskor is érvényes: a takarító kör (expire) csak működő
+        AI mellett fut, és nélküle a régi jelöltek hetekig elfoglalnák a szkenner helyét a fókuszban."""
+        w = self.e.store.get("ai_watch", {}) or {}
+        now = time.time()
+        return {k: v for k, v in w.items() if now - v.get("ts", 0) < AI_WATCH_DAYS * 86400}
 
     def _save_watch(self, w: dict) -> None:
         self.e.store.set("ai_watch", w)
 
     def expire(self) -> None:
-        w = self.ai_watch()
+        w = self.e.store.get("ai_watch", {}) or {}
         held = {p["symbol"] for p in self.e.store.open_positions()}
         keep = {k: v for k, v in w.items() if k in held or time.time() - v["ts"] < AI_WATCH_DAYS * 86400}
         if len(keep) != len(w):

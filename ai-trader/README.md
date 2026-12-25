@@ -54,7 +54,8 @@ A `knowledge/` mappa a kutatási jelentés két fájlja:
 - `trader_tudasbazis.md`: az AI-szűrő rendszerpromptja (és a chat kerete).
 
 `DECISION_MODE=filter` (alap): a szabálymag (trendkövetés: kitörés emelkedő trendben, napi trend a 200 napos átlag felett)
-ad belépési jelet, az AI csak ENGED / CSÖKKENT x% / VÉTÓ ítéletet hozhat; hibánál vagy időtúllépésnél vétó. Jel nélkül
+ad belépési jelet, az AI csak ENGED / CSÖKKENT x% / VÉTÓ ítéletet hozhat; hibánál vagy időtúllépésnél vétó; ha nincs
+Claude-kulcs, a szűrő kimarad és a szabálymag dönt. Jel nélkül
 nincs AI-hívás. `DECISION_MODE=ai`: a korábbi mód, ahol az AI dönt.
 
 **Demó-értékelés** (`/api/evaluation`, Áttekintés fül): 90 nap és 30 lezárt kötés után díjak után verje a BTC megtartását,

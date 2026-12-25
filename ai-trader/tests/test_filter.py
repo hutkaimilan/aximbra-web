@@ -158,3 +158,52 @@ def test_allowed_list_still_enforced_when_set(fsettings):
     v = g.check_entry({"symbol": "TSLA", "action": "OPEN_LONG", "confidence": 0.9, "stop_loss": 98, "take_profit": 106},
                       _pf(), MarketInfo(100, time.time(), 1.0), "ai")
     assert not v.ok and "engedélyezett" in v.reason
+
+
+def _tsla_ctx():
+    tf = {"price": 100.0, "atr": 2.0, "trend": "emelkedő", "breakout_up": True, "rsi": 60, "ema50": 95, "support": [98.0]}
+    return {"markets": {"TSLA": {"tf": tf, "context": {"1d": {"trend": "emelkedő", "dist_ema200_atr": 3}}}}, "portfolio": {"positions": []}}
+
+
+class _Gate:
+    provider = "anthropic"
+
+    def __init__(self, enabled, why):
+        self.enabled, self.why = enabled, why
+
+    def available(self, purpose):
+        return False, self.why
+
+
+def test_without_ai_key_the_rule_core_trades_but_ai_errors_still_veto():
+    out, meta = run(Brain(_Gate(False, "nincs kulcs"), "m", "high", mode="filter").decide(_tsla_ctx(), ["TSLA"]))
+    d = out["decisions"][0]
+    assert d["action"] == "OPEN_LONG" and "size_scale" not in d and "szűrő nélkül" in d["thesis"]
+    assert d["stop_loss"] == pytest.approx(92.0)  # 4×ATR, nem a közeli támasz alatt
+    out, meta = run(Brain(_Gate(True, "elfogyott a keret"), "m", "high", mode="filter").decide(_tsla_ctx(), ["TSLA"]))
+    assert out["decisions"][0]["action"] == "HOLD" and meta["verdicts"][0]["verdict"] == "VETO"
+
+
+def test_signal_on_closed_market_waits_for_the_open(fsettings):
+    async def go():
+        comps = build(fsettings, llm_client=FakeClient(None), market=FakeMarket(fsettings.symbols))
+        eng = comps[4]
+        await eng.start()
+        await eng._market_step()
+        await eng._sentinel_step()
+
+        async def signal(ctx, symbols):
+            return ({"market_view": "", "decisions": [{"symbol": "BTC/USDT", "action": "OPEN_LONG", "confidence": 0.65, "thesis": "jel",
+                                                       "stop_loss": None, "take_profit": None}]},
+                    {"source": "filter", "model": None, "cost_usd": 0.0, "note": "", "verdicts": [], "ai_configured": False})
+        eng.brain.decide = signal
+        fresh = eng.prices["BTC/USDT"]["ts"]
+        eng.prices["BTC/USDT"]["ts"] = time.time() - 3600
+        before = len(eng.store.proposals(limit=50))
+        r = await eng.run_decision([])
+        assert r["results"][0]["status"] == "waiting" and len(eng.store.proposals(limit=50)) == before  # nincs elutasítás-szemét
+        eng._triggers.clear()
+        await eng._sentinel_step()  # friss ár érkezik: kinyitott
+        assert fresh and any(t["reason"] == "open" and t["urgent"] for t in eng._triggers) and not eng._await_open
+        await eng.stop()
+    run(go())

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import anthropic
@@ -9,6 +10,7 @@ import pytest
 
 from app import build
 from llm import LLM, LLMUnavailable, estimate_cost
+from sentinel import Alert
 from store import Store
 from tests.conftest import FakeClient, FakeMarket, dec, decision_json, synth_candles, text_response
 
@@ -100,7 +102,26 @@ def test_rules_fallback_without_ai(settings):
     run(go())
 
 
+def test_sentinel_noise_never_touches_a_position(settings):
+    """A percadat szigmája szerinti riasztás (0,6–1%) nem húzhatja szűkre a stopot és nem zárhat: ez vágta le a nyerőket."""
+    async def go():
+        eng, _, market = await make(settings, open_long_handler(stop_frac=0.9, tp_frac=1.3))
+        await eng.run_decision([{"reason": "manual", "urgent": True, "symbol": None, "detail": "", "ts": time.time()}])
+        pos = eng.store.open_positions()[0]
+        eng.analysis["BTC/USDT"]["tf"]["atr"] = market.base["BTC/USDT"] * 0.03
+        for sev in ("warn", "severe"):
+            await eng._on_alert("BTC/USDT", Alert("crash", sev, -7.0, -0.015, 0.0, 4.0, "hirtelen esés"))
+        after = eng.store.open_positions()
+        assert after and after[0]["stop"] == pos["stop"]
+        await eng._on_alert("BTC/USDT", Alert("crash", "severe", -20.0, -0.08, 0.0, 9.0, "összeomlás"))  # > 2×ATR
+        assert not eng.store.open_positions()
+        await eng.stop()
+    run(go())
+
+
 def test_sentinel_crash_exits_long(settings):
+    settings = replace(settings, emergency_atr=0.5)
+
     async def go():
         eng, _, market = await make(settings, open_long_handler(stop_frac=0.9, tp_frac=1.3))
         await eng.run_decision([{"reason": "manual", "urgent": True, "symbol": None, "detail": "", "ts": time.time()}])
@@ -274,5 +295,21 @@ def test_sentinel_ignores_closed_market(settings):
         market.tickers = stale
         await eng._sentinel_step()
         assert eng.sentinel_state["BTC/USDT"].get("closed") is True and eng.sentinel_state["BTC/USDT"]["alert"] is None
+        await eng.stop()
+    run(go())
+
+
+def test_correlated_twin_is_not_opened(settings):
+    async def go():
+        eng, _, market = await make(settings)
+        a = synth_candles(200, 86400, 100, drift=0.001, vol=0.02, seed=3)
+        twin = [[r[0]] + [x * 2 for x in r[1:5]] + [r[5]] for r in a]
+        tf = eng.s.decision_tf
+        eng.candles[("BTC/USDT", tf)], eng.candles[("ETH/USDT", tf)] = a, twin
+        held = [{"symbol": "BTC/USDT", "side": "long"}]
+        assert "BTC/USDT" in eng._correlated_with("ETH/USDT", "long", held)
+        assert eng._correlated_with("ETH/USDT", "short", held) is None      # ellenirány: fedezet, nem duplázás
+        eng.candles[("ETH/USDT", tf)] = synth_candles(200, 86400, 100, drift=0.001, vol=0.02, seed=9)
+        assert eng._correlated_with("ETH/USDT", "long", held) is None
         await eng.stop()
     run(go())

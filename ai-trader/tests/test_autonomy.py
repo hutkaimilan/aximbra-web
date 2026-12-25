@@ -138,3 +138,18 @@ def test_autonomy_api(settings):
         d = c.get("/api/autonomy").json()
         assert d["playbook"]["min_confidence"] == settings.min_confidence and "min_confidence" in d["bounds"]
         assert c.post("/api/autonomy/run", headers={"X-Requested-With": "axt"}).status_code == 503
+
+
+def test_stale_ai_watch_frees_focus_for_scanner(settings):
+    """AI nélkül a takarító kör nem fut: a lejárt jelöltek akkor sem foglalhatják a szkenner helyét."""
+    async def go():
+        eng = build(settings, llm_client=FakeClient(autonomy_handler({})), market=FakeMarket(settings.symbols))[4]
+        eng.store.set("ai_watch", {f"OLD{i}": {"ts": time.time() - 24 * 86400, "why": "régi"} for i in range(8)}
+                      | {"NEW": {"ts": time.time(), "why": "friss"}})
+        assert set(eng.autonomy.ai_watch()) == {"NEW"} and not any(x.startswith("OLD") for x in eng.always_focus())
+        names = [f"S{i}" for i in range(12)]
+        for n in names:
+            eng.universe.add(n, "", source="szkenner")
+        eng._set_focus(names, quiet=True)
+        assert set(names) <= set(eng.focus)  # a 12 szkennerhely mindig megmarad
+    run(go())

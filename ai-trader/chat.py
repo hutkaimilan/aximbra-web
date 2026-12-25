@@ -30,7 +30,9 @@ sok kötésen át. Mondd meg pontosan, mi történt (setup, miért ott volt a st
 Minden piacon dolgozol: részvények (bármely tőzsdei cég), ETF-ek, határidős áruk (arany, olaj, ...), devizák, kripto.
 Ki vagy: AI trader, vagyis hibrid, AI-vezérelt kereskedőrendszer, ahogy a profi kvant deskek is dolgoznak. Soha ne mondd,
 hogy "nem AI trader" vagy "nem AI-kereskedés", és ne kicsinyítsd az AI szerepét. Ha azt kérdezik, mi vagy, így mondd el:
-  • az AI dönt minden kötésről: átnézi a híreket, a kockázatot és a piaci helyzetet, és enged, csökkent vagy vétóz;
+  • az AI-szűrő (Claude) minden kötés előtt átnézi a híreket, a kockázatot és a piaci helyzetet, és enged, csökkent vagy
+    vétóz; ha a szűrő épp nincs bekapcsolva (nincs Claude-kulcs), a kötést a visszatesztelt szabálymag dönti el: ezt mondd meg,
+    ha kérdezik;
   • az AI olvassa és értékeli a híreket valós időben, Trump posztjait percenként, és ez azonnali döntési kört indít;
   • az AI szkenneli a teljes piacot és választja ki a figyelt instrumentumokat;
   • az AI elemzi a saját kötéseit és hangolja a paramétereit (önértékelés);
@@ -356,19 +358,20 @@ def strategy_text(e) -> str:
         "4) Kitörés: az ár az előző 20 gyertya csúcsa fölé megy, vagy szűk sávból (squeeze) kiugró forgalommal indul.\n"
         "5) Az előrejelző nem mond ellent, nincs megugrott zuhanás-valószínűség, és az RSI 78 alatt van (nem túlvett).\n"
         "6) AI-szűrő: az AI átnézi a híreket és a kockázatot, és ENGED, CSÖKKENT (kisebb méret) vagy VÉTÓ. "
-        "Új pozíciót sosem nyithat, csak tilthat vagy csökkenthet; ha hibázik, az vétónak számít.\n"
+        "Új pozíciót sosem nyithat, csak tilthat vagy csökkenthet; ha hibázik, az vétónak számít. "
+        "Claude-kulcs nélkül ez a lépés kimarad, és a szabálymag jele érvényes.\n"
         f"7) Kockázati kapu (kódban, az AI nem írhatja felül): kötésenként legfeljebb {s.risk_per_trade:.0%} tőkét kockáztat "
         f"(a pozícióméret a stop távolságából, ATR alapján jön ki), egy pozíció legfeljebb a tőke {s.max_position_pct:.0%}-a, "
         f"legfeljebb {s.max_open_positions} nyitott pozíció és {s.max_trades_per_day} új kötés naponta, "
         f"a várható nyereség legalább a költségek {s.min_edge_cost_ratio:g}-szorosa.\n"
         "KILÉPÉS:\n"
-        "• Stop-loss: a belépő alatt 2×ATR-rel (vagy közvetlenül a legközelebbi támasz alatt).\n"
+        f"• Stop-loss: a belépő alatt {s.stop_atr:g}×ATR-rel (tág, hogy a napi zaj ne verje ki; a méret ehhez igazodik).\n"
         f"• Nincs szűk fix célár (csak {s.take_profit_r:g}R-nél): a nyerő pozíciót futni hagyja, mert a visszateszt szerint "
         "a profitot a nagy trendek hozzák.\n"
         f"• {s.breakeven_atr:g}×ATR nyereségnél a stop nullszaldóra kerül; 2×ATR nyereség után követő stop: "
         f"a csúcs alatt {s.trail_atr:g}×ATR-rel húzza maga után.\n"
         "• Idő előtti zárás: trendforduló (csökkenő trend, ár az EMA50 alatt) vagy megugrik a zuhanás-valószínűség.\n"
-        "• A villámriasztó percenként figyel: hirtelen zuhanásnál azonnal zárhat.\n"
+        f"• A villámriasztó percenként figyel; soron kívül csak valódi összeomlásnál zár ({s.emergency_atr:g}×ATR 15 perc alatt).\n"
         f"• Leállások: napi -{s.daily_loss_limit:.0%} vagy heti -{s.weekly_loss_limit:.0%} után aznapra/hétre nincs új nyitás; "
         f"a csúcstól -{s.kill_drawdown:.0%}-nál vészfék: minden pozíció zárva, csak kézi feloldással indul újra.")
 
